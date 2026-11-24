@@ -61,6 +61,23 @@ export const AlertSchema = z.object({
   /** Impact-based-warning tags (US), e.g. `radar indicated`, `observed`. */
   tags: z.array(z.string()).default([]),
   areaDescription: z.string().optional(),
+  /**
+   * Present ONLY when the place was not inside the source's published area and
+   * was matched by a tolerance around it. Absent means plain containment.
+   *
+   * Never set for NWS, whose point queries the service resolves itself. It
+   * exists so every consumer (severe risk, the MCP text mirror) can mark the
+   * match without parsing prose out of `areaDescription`.
+   */
+  areaMatch: z
+    .object({
+      kind: z.literal('inmet-polygon-tolerance'),
+      /** Measured distance from the queried place to the polygon, km. */
+      distanceKm: z.number().nonnegative(),
+      /** The tolerance the match had to pass, km. */
+      toleranceKm: z.number().positive(),
+    })
+    .optional(),
   onset: z.string().optional(),
   expires: z.string().optional(),
   /** Verbatim official text. Never paraphrase this field. */

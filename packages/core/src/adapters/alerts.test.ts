@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { HttpClient, SourceError, sanitizeExternalText } from '../http.js';
 import type { Bbox } from '../types.js';
-import { getAlerts, parseNwsInstant } from './alerts.js';
+import {
+  INMET_POLYGON_TOLERANCE_KM,
+  geometryContainsPoint,
+  geometryDistanceKm,
+  geometryDistanceToBboxKm,
+  getAlerts,
+  parseNwsInstant,
+} from './alerts.js';
 
 const fixture = (name: string): string =>
   readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), 'utf8');
@@ -346,7 +353,12 @@ describe('getAlerts - outside the US', () => {
   // geometry test, so the feed's Brazil-wide futuro list was reported as
   // "for this location". 56038 (Amazonas) and 56046 (Mato Grosso) are both
   // upcoming here; neither polygon contains Foz do Iguaçu.
-  it('does not list or count an upcoming warning whose polygon misses the point', async () => {
+  it('keeps an upcoming warning apart from the in-force one, and counts neither', async () => {
+    // This point is inside 56014 (in force today) and 0.61 km outside the ring
+    // of 56046, tomorrow's warning over the same region — inside the polygon
+    // tolerance, so both reach the point and must not be mixed. 56051 and
+    // 56038 are 1249 km and 1807 km away and stay out: the tolerance is
+    // 25 km, not a free pass.
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-10-13T15:00:00Z'));
@@ -354,8 +366,8 @@ describe('getAlerts - outside the US', () => {
         lat: -25.54,
         lon: -54.58,
       });
-      expect(upcoming).toEqual([]);
       expect(alerts.map((a) => a.id)).toEqual(['inmet:56014']);
+      expect(upcoming.map((a) => a.id)).toEqual(['inmet:56046']);
       expect(coverage).not.toMatch(/\d+ aviso\(s\)/);
       expect(coverage).not.toContain('começam no futuro');
     } finally {
@@ -776,5 +788,251 @@ describe('getAlerts - NWS hazard start', () => {
     expect(parseNwsInstant('')).toBeNull();
     expect(parseNwsInstant(null)).toBeNull();
     expect(parseNwsInstant(undefined)).toBeNull();
+  });
+});
+
+// The defect this covers shipped: on the 2026-11-24 feed, Foz do Iguaçu
+// (geocode 4108304) was listed by a "Grande Perigo" storm warning and sat
+// 2.1 km OUTSIDE the ring of its published polygon, so matching on
+// containment alone hid a red life-safety warning. Three more warnings that
+// listed the same municipality were 2.7-7.4 km outside their own rings.
+describe('getAlerts - INMET polygon is an envelope, not a boundary', () => {
+  // lon -55..-54, lat -26..-25. At lat -25.5 a degree of longitude is
+  // 111.32 * cos(25.5) = 100.5 km, so 0.05 deg west of the ring is ~5 km out.
+  const SQUARE = {
+    type: 'Polygon',
+    coordinates: [
+      [
+        [-55, -26],
+        [-54, -26],
+        [-54, -25],
+        [-55, -25],
+        [-55, -26],
+      ],
+    ],
+  };
+  const feed = {
+    hoje: [
+      {
+        id: 1,
+        descricao: 'Tempestade',
+        severidade: 'Grande Perigo',
+        inicio: '2026-11-24 00:00',
+        fim: '2026-11-24 23:59',
+        encerrado: false,
+        municipios: 'Foz do Iguaçu,Medianeira',
+        estados: 'PR',
+        geocodes: '4108304,4115507',
+        poligono: JSON.stringify(SQUARE),
+        riscos: ['Chuva superior a 60 mm/h.'],
+      },
+    ],
+    futuro: [],
+  };
+  const client = (): HttpClient =>
+    new HttpClient({
+      userAgent: 'test',
+      fetch: (async () =>
+        new Response(JSON.stringify(feed), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof fetch,
+    });
+  const at = async <T>(fn: () => Promise<T>): Promise<T> => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-24T15:00:00Z'));
+      return await fn();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it('keeps a warning whose polygon clips the point, and says how far out it is', async () => {
+    const r = await at(() => getAlerts(client(), { lat: -25.5, lon: -55.05 }));
+    expect(r.alerts.map((a) => a.id)).toEqual(['inmet:1']);
+    expect(r.alerts[0]?.severity).toBe('Grande Perigo');
+    expect(r.alerts[0]?.areaDescription).toContain('CASAMENTO APROXIMADO');
+    expect(r.alerts[0]?.areaDescription).toMatch(/5\.0 km FORA/);
+    // The official municipality list still has to survive our prefix.
+    expect(r.alerts[0]?.areaDescription).toContain('Foz do Iguaçu');
+    expect(r.coverage).toContain('entrou pela folga de 25 km');
+    // `coverage` must stay free of any warning count.
+    expect(r.coverage).not.toMatch(/\d+ aviso\(s\)/);
+  });
+
+  it('does not label a point that really is inside the polygon', async () => {
+    const r = await at(() => getAlerts(client(), { lat: -25.5, lon: -54.5 }));
+    expect(r.alerts.map((a) => a.id)).toEqual(['inmet:1']);
+    expect(r.alerts[0]?.areaDescription).not.toContain('CASAMENTO APROXIMADO');
+    expect(r.coverage).not.toContain('entrou pela folga');
+  });
+
+  it('the tolerance is bounded: 20 km out is kept, 30 km out is not', async () => {
+    const near = await at(() => getAlerts(client(), { lat: -25.5, lon: -55.2 }));
+    expect(near.alerts.map((a) => a.id)).toEqual(['inmet:1']);
+    const far = await at(() => getAlerts(client(), { lat: -25.5, lon: -55.3 }));
+    expect(far.alerts).toEqual([]);
+    expect(far.coverage).not.toContain('entrou pela folga');
+  });
+
+  it('applies the same tolerance to a bbox query, with a measured distance', async () => {
+    // The box's east edge is 0.05 deg west of the ring: ~5.0 km at this latitude.
+    const near = await at(() =>
+      getAlerts(client(), { bbox: [-55.1, -25.6, -55.05, -25.4] as Bbox }),
+    );
+    expect(near.alerts.map((a) => a.id)).toEqual(['inmet:1']);
+    expect(near.alerts[0]?.areaDescription).toContain('CASAMENTO APROXIMADO');
+    expect(near.alerts[0]?.areaDescription).toMatch(/a 5\.0 km dele/);
+    expect(near.alerts[0]?.areaMatch?.distanceKm).toBeCloseTo(5.0, 1);
+    const far = await at(() => getAlerts(client(), { bbox: [-56, -25.6, -55.5, -25.4] as Bbox }));
+    expect(far.alerts).toEqual([]);
+  });
+
+  it('geometryDistanceToBboxKm measures, instead of growing the box', () => {
+    // Overlapping, and a box wholly inside the polygon, are both zero.
+    expect(geometryDistanceToBboxKm(SQUARE, [-55.5, -25.5, -54.5, -24.5])).toBe(0);
+    expect(geometryDistanceToBboxKm(SQUARE, [-54.8, -25.8, -54.2, -25.2])).toBe(0);
+    // Due west of the ring: the gap is the 0.05 deg between the edges.
+    expect(geometryDistanceToBboxKm(SQUARE, [-55.1, -25.6, -55.05, -25.4])).toBeCloseTo(5.0, 1);
+    // Diagonally off the south-west corner: 0.05 deg west AND 0.05 deg south,
+    // which a box grown 25 km per side would have called 25 km or less.
+    const diag = geometryDistanceToBboxKm(SQUARE, [-55.15, -26.15, -55.05, -26.05]);
+    expect(diag).toBeCloseTo(Math.hypot(5.0, 5.5), 0);
+    expect(geometryDistanceToBboxKm(null, [-55, -26, -54, -25])).toBeNull();
+  });
+
+  it('measures a long edge at the latitude where the box is, not at its midpoint', () => {
+    // A 40-degree-tall edge, as the real INMET rings have. The box sits near
+    // its southern end; scaling longitude by the edge's midpoint cosine
+    // (lat -15) instead of the box's (lat -34) inflated the gap by 16% and
+    // dropped warnings the point query kept.
+    const tall = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [-50, 5],
+          [-50, -35],
+          [-40, -35],
+          [-40, 5],
+          [-50, 5],
+        ],
+      ],
+    };
+    const box: Bbox = [-50.4, -34.1, -50.27, -33.9];
+    const trueKm = 0.27 * 111.32 * Math.cos((-33.9 * Math.PI) / 180);
+    expect(trueKm).toBeLessThan(25); // the premise: this one belongs inside
+    // Within 200 m of the true gap; the midpoint frame was out by 4.1 km and
+    // pushed this case past the 25 km tolerance.
+    const asBox = geometryDistanceToBboxKm(tall, box) as number;
+    expect(Math.abs(asBox - trueKm)).toBeLessThan(0.2);
+    expect(asBox).toBeLessThan(INMET_POLYGON_TOLERANCE_KM);
+    // And the same place as a point must not get a different answer.
+    const asPoint = geometryDistanceKm(tall, -50.27, -33.9) as number;
+    expect(Math.abs(asPoint - trueKm)).toBeLessThan(0.2);
+  });
+
+  it('a non-finite coordinate is dropped, and never discards the polygon', () => {
+    // JSON carries `1e999` as Infinity. Two of them in a row made the first
+    // segment's distance NaN, NaN stuck in the running minimum, and the whole
+    // warning was dropped — an official warning hidden by one bad vertex.
+    const poisoned = JSON.parse(
+      '{"type":"Polygon","coordinates":[[[1e999,1e999],[1e999,1e999],' +
+        '[-55,-26],[-54,-26],[-54,-25],[-55,-25],[-55,-26]]]}',
+    ) as { type: string; coordinates: unknown };
+    expect(geometryContainsPoint(poisoned, -54.5, -25.5)).toBe(true);
+    const d = geometryDistanceKm(poisoned, -55.05, -25.5);
+    expect(d).not.toBeNull();
+    expect(Number.isNaN(d as number)).toBe(false);
+    expect(d as number).toBeCloseTo(5.0, 1);
+  });
+
+  it('a ring with fewer than three vertices is ignored by both distances', () => {
+    // `geometryContainsPoint` and `geometryIntersectsBbox` already skip these.
+    // A distance that did not would report a long gap for a degenerate ring
+    // the overlap test says does not overlap, and drop a covered place.
+    const degenerate = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [-60, -33.9],
+          [-40, -33.9],
+        ],
+      ],
+    };
+    expect(geometryDistanceKm(degenerate, -50, -33.9)).toBeNull();
+    expect(geometryDistanceToBboxKm(degenerate, [-50.5, -34.4, -49.5, -33.4])).toBeNull();
+  });
+
+  it('geometryDistanceKm walks holes and every polygon of a MultiPolygon', () => {
+    const withHole = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [-56, -27],
+          [-53, -27],
+          [-53, -24],
+          [-56, -24],
+          [-56, -27],
+        ],
+        [
+          [-55, -26],
+          [-54, -26],
+          [-54, -25],
+          [-55, -25],
+          [-55, -26],
+        ],
+      ],
+    };
+    // Inside the hole is outside the area, and the nearest edge is the hole's.
+    expect(geometryContainsPoint(withHole, -54.5, -25.5)).toBe(false);
+    const d = geometryDistanceKm(withHole, -54.5, -25.5);
+    expect(d).not.toBeNull();
+    expect(d as number).toBeLessThan(60); // to the hole, not to the outer ring
+    const multi = {
+      type: 'MultiPolygon',
+      coordinates: [
+        withHole.coordinates,
+        [
+          [
+            [-45, -26],
+            [-44, -26],
+            [-44, -25],
+            [-45, -25],
+            [-45, -26],
+          ],
+        ],
+      ],
+    };
+    expect(geometryDistanceKm(multi, -44.5, -25.5)).toBe(0);
+  });
+
+  it('an upcoming warning gets the same treatment, and stays upcoming', async () => {
+    const tomorrow = {
+      hoje: [],
+      futuro: [{ ...feed.hoje[0], id: 2, inicio: '2026-11-25 00:00', fim: '2026-11-25 23:59' }],
+    };
+    const c = new HttpClient({
+      userAgent: 'test',
+      fetch: (async () =>
+        new Response(JSON.stringify(tomorrow), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof fetch,
+    });
+    const r = await at(() => getAlerts(c, { lat: -25.5, lon: -55.05 }));
+    expect(r.alerts).toEqual([]);
+    expect(r.upcoming.map((a) => a.id)).toEqual(['inmet:2']);
+    expect(r.upcoming[0]?.areaDescription).toContain('CASAMENTO APROXIMADO');
+  });
+
+  it('geometryDistanceKm is 0 inside and grows with distance outside', () => {
+    expect(geometryDistanceKm(SQUARE, -54.5, -25.5)).toBe(0);
+    const d5 = geometryDistanceKm(SQUARE, -55.05, -25.5);
+    const d20 = geometryDistanceKm(SQUARE, -55.2, -25.5);
+    expect(d5).toBeCloseTo(5.0, 1);
+    expect(d20).toBeCloseTo(20.1, 1);
+    expect(geometryDistanceKm(null, -55, -25)).toBeNull();
+    expect(geometryDistanceKm({ type: 'Point', coordinates: [0, 0] }, 0, 0)).toBeNull();
   });
 });

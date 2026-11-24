@@ -46,8 +46,14 @@ function toRing(raw: unknown): Ring {
   if (!Array.isArray(raw)) return [];
   const ring: Ring = [];
   for (const p of raw as unknown[]) {
-    if (Array.isArray(p) && typeof p[0] === 'number' && typeof p[1] === 'number') {
-      ring.push([p[0], p[1]]);
+    // `Number.isFinite`, not `typeof number`: JSON carries `1e999` as
+    // `Infinity`, and a non-finite coordinate is not a coordinate. Letting one
+    // through put `Infinity - Infinity` into a distance, and the resulting NaN
+    // stuck in the running minimum and discarded the whole polygon — hiding an
+    // official warning, which is the error this file exists to avoid. The bad
+    // vertex is dropped rather than the ring, for the same reason.
+    if (Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
+      ring.push([p[0] as number, p[1] as number]);
     }
   }
   return ring;
@@ -95,6 +101,130 @@ export function geometryContainsPoint(
     if (inRing(lon, lat, outer) && !holes.some((h) => inRing(lon, lat, h))) return true;
   }
   return false;
+}
+
+/** Local equirectangular frame: degrees to kilometres around a reference. */
+function toKm(lon: number, lat: number, refLon: number, refLat: number): [number, number] {
+  return [(lon - refLon) * 111.32 * Math.cos((refLat * Math.PI) / 180), (lat - refLat) * 110.57];
+}
+
+/** Shortest distance from point `p` to segment `a`-`b`, all in the same km frame. */
+function pointSegKm(p: [number, number], a: [number, number], b: [number, number]): number {
+  const vx = b[0] - a[0];
+  const vy = b[1] - a[1];
+  const len2 = vx * vx + vy * vy;
+  const t =
+    len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / len2));
+  return Math.hypot(p[0] - (a[0] + t * vx), p[1] - (a[1] + t * vy));
+}
+
+/**
+ * Distance in kilometres from a point to the nearest edge of a geometry; `0`
+ * when the point is inside, `null` when there is no usable ring.
+ *
+ * Every ring is walked, holes included: a point inside a hole is outside the
+ * area, and the edge nearest to it is the hole's, not the outer boundary's.
+ *
+ * Equirectangular around the point itself. The scale is therefore right at the
+ * point, and any edge close enough to matter is a fraction of a degree away,
+ * so the number that decides the tolerance is accurate. The figures it returns
+ * for far-off edges are not, and nothing reads them: they only lose a `min`.
+ */
+export function geometryDistanceKm(
+  geom: GeoGeometry | null | undefined,
+  lon: number,
+  lat: number,
+): number | null {
+  if (geometryContainsPoint(geom, lon, lat)) return 0;
+  let best: number | null = null;
+  for (const ring of polygonsOf(geom).flat()) {
+    // Same threshold as `geometryContainsPoint`: a ring with fewer than three
+    // vertices has no area, and a distance to one the containment test ignores
+    // would make the two disagree about the same place.
+    if (ring.length < 3) continue;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      if (a === undefined || b === undefined) continue;
+      const d = pointSegKm([0, 0], toKm(a[0], a[1], lon, lat), toKm(b[0], b[1], lon, lat));
+      if (best === null || d < best) best = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Distance in kilometres from a box to the nearest edge of a geometry; `0`
+ * when they overlap, `null` when there is no usable ring.
+ *
+ * Measured rather than approximated by growing the box: a box grown by `k` on
+ * every side reaches k*sqrt(2) at its corners, and more than that when it
+ * spans latitudes, so a tolerance built that way could not state the distance
+ * it had actually allowed.
+ *
+ * The only thing the frame changes is the longitude scale, `cos(refLat)`, and
+ * the INMET rings have edges hundreds of kilometres long: anchoring on an
+ * edge's midpoint would scale a southern gap by a tropical cosine. So each
+ * edge is measured at the latitudes where it and the box can actually come
+ * closest — both ends of their latitude overlap, and the box's middle — and
+ * the smallest result wins. A pair far apart comes out imprecise and far,
+ * which is all the caller needs to know.
+ *
+ * Measured against haversine over 169 generated cases with edges 12 to 38
+ * degrees long and boxes placed 8 to 45 km off them: the overstatement never
+ * passed 0.11% (about 30 m at 25 km) and no case flipped the 25 km decision.
+ * A box spanning many degrees of latitude is understated instead, because the
+ * pole-ward frame under-scales longitude for the part of the pair nearer the
+ * equator; that errs towards showing the warning, and the boxes this is called
+ * with are small. How far it understates was not measured.
+ */
+export function geometryDistanceToBboxKm(
+  geom: GeoGeometry | null | undefined,
+  bbox: Bbox,
+): number | null {
+  if (geometryIntersectsBbox(geom, bbox)) return 0;
+  const [w, s, e, n] = bbox;
+  const corners: [number, number][] = [
+    [w, s],
+    [e, s],
+    [e, n],
+    [w, n],
+  ];
+  let best: number | null = null;
+  for (const ring of polygonsOf(geom).flat()) {
+    // `geometryIntersectsBbox` above ignores rings shorter than three, so this
+    // must too: otherwise a degenerate ring crossing the box reports a long
+    // distance while the overlap test says it does not overlap at all.
+    if (ring.length < 3) continue;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      if (a === undefined || b === undefined) continue;
+      const segLo = Math.min(a[1], b[1]);
+      const segHi = Math.max(a[1], b[1]);
+      const clamp = (v: number): number => Math.min(segHi, Math.max(segLo, v));
+      for (const refLat of [clamp(s), clamp(n), clamp((s + n) / 2)]) {
+        // Only the latitude matters: a different reference longitude just
+        // translates the frame, and translation does not change a distance.
+        const pa = toKm(a[0], a[1], 0, refLat);
+        const pb = toKm(b[0], b[1], 0, refLat);
+        const box = corners.map(([x, y]) => toKm(x, y, 0, refLat));
+        for (let k = 0; k < 4; k++) {
+          const c = box[k] as [number, number];
+          const d = box[(k + 1) % 4] as [number, number];
+          // Non-overlapping segments: the minimum is at one of the four endpoints.
+          const dist = Math.min(
+            pointSegKm(pa, c, d),
+            pointSegKm(pb, c, d),
+            pointSegKm(c, pa, pb),
+            pointSegKm(d, pa, pb),
+          );
+          if (best === null || dist < best) best = dist;
+        }
+      }
+    }
+  }
+  return best;
 }
 
 function segmentsIntersect(
@@ -436,6 +566,58 @@ interface InmetResponse {
   futuro?: InmetAviso[];
 }
 
+/**
+ * How far outside the published `poligono` a point still counts as covered.
+ *
+ * INMET's own area is the municipality list (`geocodes`/`municipios`); the
+ * polygon is a simplified envelope drawn around it, and the simplification
+ * clips municipalities at the edge. Measured on the 2026-11-24 feed, Foz do
+ * Iguaçu sat 2.1 km outside the ring of a "Grande Perigo" storm warning that
+ * listed its geocode (4108304), and 2.7-7.4 km outside three others that also
+ * listed it: matching on the ring alone hid every one of them.
+ *
+ * The fix is a bounded tolerance, not the polygon's bounding box: those boxes
+ * span 500 to 3400 km on the same feed and would have warned most of Brazil.
+ *
+ * 25 km was measured, not guessed. Scoring the 5 distinct warnings of that
+ * feed against an interior point of each of the 1915 municipalities of PR, SC,
+ * RS, MS and SP (9575 pairs), with each warning's own `geocodes` list as the
+ * truth:
+ *
+ *   tolerance   covered and shown   COVERED AND HIDDEN   not covered, shown
+ *      0 km            5239                 173                   0
+ *     10 km            5363                  49                  18
+ *     25 km            5401                  11                 136
+ *     50 km            5409                   3                 337
+ *
+ * 25 km removes 94% of the hidden official warnings (173 to 11) while showing
+ * a warning to 136 of the 9575 pairs it does not cover, and is where the curve
+ * turns: 50 km recovers 8 more of the hidden cases and raises that to 337, two
+ * and a half times as many.
+ *
+ * The 11 that stay hidden at 25 km are almost all very large Mato Grosso do
+ * Sul municipalities, whose interior lies tens to hundreds of kilometres from
+ * the envelope — one at 211 km. No tolerance small enough to keep the
+ * over-warning bounded reaches those, which is why the exact test is resolving
+ * the place's IBGE municipality and matching `geocodes`. This server does not
+ * resolve it yet, so a place matched by the tolerance is labelled as such, and
+ * over-warning near an edge stays the better error.
+ *
+ * The table is reproducible from two public feeds, and was produced by this
+ * file's own `geometryDistanceKm`: take `INMET_ACTIVE`, de-duplicate by `id`,
+ * take an interior point of each municipality from the IBGE meshes
+ * (`servicodados.ibge.gov.br/api/v3/malhas/estados/{41,42,43,50,35}` with
+ * `intrarregiao=municipio`), and score each pair against that warning's own
+ * `geocodes`.
+ */
+export const INMET_POLYGON_TOLERANCE_KM = 25;
+
+/**
+ * How a warning got in when the polygon did not contain the place: which kind
+ * of place was asked about, and its measured distance to the polygon.
+ */
+type ApproxMatch = { kind: 'point' | 'bbox'; km: number };
+
 function parsePolygon(raw: string | null | undefined): GeoGeometry | null {
   if (raw === null || raw === undefined || raw === '') return null;
   try {
@@ -449,7 +631,7 @@ function parsePolygon(raw: string | null | undefined): GeoGeometry | null {
   return null;
 }
 
-function inmetToAlert(a: InmetAviso): Alert | null {
+function inmetToAlert(a: InmetAviso, approx: ApproxMatch | null): Alert | null {
   const event = str(a.descricao);
   if (event === undefined || typeof a.id !== 'number') return null;
   const riscos = (a.riscos ?? []).filter((x) => typeof x === 'string').join('\n');
@@ -477,6 +659,25 @@ function inmetToAlert(a: InmetAviso): Alert | null {
       muni !== undefined ? `Municípios: ${shown}${more}` : undefined,
     ].filter((x): x is string => x !== undefined);
     alert.areaDescription = sanitizeExternalText(parts.join('. '), 1500);
+  }
+  if (approx !== null) {
+    // Our own sentence, not the source's: it states what was actually tested.
+    const how =
+      approx.kind === 'point'
+        ? `o ponto consultado está ${approx.km.toFixed(1)} km FORA do polígono publicado`
+        : `o bbox consultado está FORA do polígono publicado, a ${approx.km.toFixed(1)} km dele`;
+    const note =
+      `CASAMENTO APROXIMADO (NimbAI): ${how}. O polígono é um envelope aproximado; a área ` +
+      'oficial é a lista de municípios, e este servidor não resolve em qual município o local ' +
+      'está. Este aviso é mostrado porque omitir um aviso oficial é o pior erro — o `url` traz ' +
+      'o documento CAP oficial, com a lista de municípios completa; confira o seu lá.';
+    alert.areaDescription =
+      alert.areaDescription === undefined ? note : `${note} ${alert.areaDescription}`;
+    alert.areaMatch = {
+      kind: 'inmet-polygon-tolerance',
+      distanceKm: approx.km,
+      toleranceKm: INMET_POLYGON_TOLERANCE_KM,
+    };
   }
   // Published as local time without a zone; deliberately not converted.
   const onset = str(a.inicio);
@@ -538,12 +739,33 @@ async function queryInmet(
     // kept or counted, for upcoming warnings exactly as for active ones.
     const geom = parsePolygon(aviso.poligono);
     if (geom === null) continue; // no geometry: cannot say the place is inside
-    const hit =
-      input.lat !== undefined && input.lon !== undefined
-        ? geometryContainsPoint(geom, input.lon, input.lat)
-        : input.bbox !== undefined && geometryIntersectsBbox(geom, input.bbox);
+    // Inside the ring is a plain hit; within INMET_POLYGON_TOLERANCE_KM of it
+    // is kept too, but labelled, because the ring clips listed municipalities.
+    let approx: ApproxMatch | null = null;
+    let hit = false;
+    if (input.lat !== undefined && input.lon !== undefined) {
+      if (geometryContainsPoint(geom, input.lon, input.lat)) {
+        hit = true;
+      } else {
+        const d = geometryDistanceKm(geom, input.lon, input.lat);
+        if (d !== null && d <= INMET_POLYGON_TOLERANCE_KM) {
+          hit = true;
+          approx = { kind: 'point', km: d };
+        }
+      }
+    } else if (input.bbox !== undefined) {
+      if (geometryIntersectsBbox(geom, input.bbox)) {
+        hit = true;
+      } else {
+        const d = geometryDistanceToBboxKm(geom, input.bbox);
+        if (d !== null && d <= INMET_POLYGON_TOLERANCE_KM) {
+          hit = true;
+          approx = { kind: 'bbox', km: d };
+        }
+      }
+    }
     if (!hit) continue;
-    const alert = inmetToAlert(aviso);
+    const alert = inmetToAlert(aviso, approx);
     if (alert === null) continue;
     const seen = inForce ? seenActive : seenUpcoming;
     if (seen.has(alert.id)) continue;
@@ -678,6 +900,7 @@ export async function getAlerts(
     parts.push(
       'INMET (Brasil) consultado: avisos EM VIGOR agora em `alerts`; os que começam mais tarde vêm separados em `upcoming` e AINDA NÃO estão em vigor. O INMET define a área oficial por municípios; ' +
         `o casamento com ${scope}, em ambas as listas, usa o mesmo polígono publicado, que é um envelope aproximado, e este servidor não resolve em qual município o ponto está. ` +
+        `Como esse envelope corta municípios que o aviso lista, o casamento aceita também ${INMET_POLYGON_TOLERANCE_KM} km de folga em volta do polígono; os avisos aceitos por essa folga trazem \`areaMatch\` e se identificam no \`areaDescription\`. ` +
         'Um aviso listado pode não valer para o local exato; um local fora do polígono não é garantia de ausência de aviso. ' +
         'Os campos `onset`/`expires` do INMET saem como o feed publica: horário de BRASÍLIA (UTC-3), sem marcador de fuso. ' +
         'Não os leia como UTC — `upcoming` é ordenado pelo instante já convertido, mas o texto do campo não é.',
@@ -726,6 +949,20 @@ export async function getAlerts(
   upcoming.sort(
     (a, b) => (a.start ?? Number.MAX_SAFE_INTEGER) - (b.start ?? Number.MAX_SAFE_INTEGER),
   );
+
+  // Read off the alerts the response actually carries, after filtering, so the
+  // sentence is never about a warning that was dropped. Scoped to the matching
+  // rather than to "this response", because `getSevereRisk` embeds this string
+  // verbatim after dropping every non-convective warning: a claim about "this
+  // response" would be false there. Deliberately no count: a number in
+  // `coverage` reads as the count of what is in force.
+  if ([...alerts, ...upcoming.map((e) => e.alert)].some((a) => a.areaMatch !== undefined)) {
+    parts.push(
+      `ATENÇÃO (INMET): pelo menos um dos avisos casados para ${scope} entrou pela folga de ${INMET_POLYGON_TOLERANCE_KM} km em volta do polígono — ` +
+        `${scope} está FORA da área desenhada e o município não foi resolvido. Esses avisos trazem \`areaMatch\`; o \`areaDescription\` deles explica o casamento, e no \`nimbai_get_severe_risk\` o \`label\` começa por \`[ÁREA APROXIMADA\`. ` +
+        'Confira a sua cidade na lista de municípios do documento oficial em `url`.',
+    );
+  }
 
   if (queried > 0 && succeeded === 0) {
     throw new SourceError(

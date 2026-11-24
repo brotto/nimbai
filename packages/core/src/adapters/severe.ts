@@ -2,7 +2,7 @@ import { attributionOf } from '../sources.js';
 import type { HttpClient } from '../http.js';
 import { SourceError, sanitizeExternalText } from '../http.js';
 import type { Alert, RiskItem } from '../types.js';
-import { geometryContainsPoint, getAlerts } from './alerts.js';
+import { INMET_POLYGON_TOLERANCE_KM, geometryContainsPoint, getAlerts } from './alerts.js';
 import type { GeoGeometry } from './alerts.js';
 
 const SPC_BASE = 'https://www.spc.noaa.gov/products/outlook';
@@ -158,8 +158,23 @@ async function fetchSpcItem(
   return item;
 }
 
+/**
+ * Marker that opens the label of a warning matched by the INMET polygon
+ * tolerance. Exported so a consumer can detect it without matching prose.
+ */
+export const APPROX_AREA_LABEL_PREFIX = '[ÁREA APROXIMADA';
+
 function alertToRisk(alert: Alert): RiskItem {
-  const label = alert.tags.length > 0 ? `${alert.event} (${alert.tags.join(', ')})` : alert.event;
+  const base = alert.tags.length > 0 ? `${alert.event} (${alert.tags.join(', ')})` : alert.event;
+  // `RiskItem` has no `areaDescription`, so a tolerance match would otherwise
+  // arrive here with no marker at all — a warning presented as if the place
+  // were inside the official area. Like the not-in-force prefix, it goes in
+  // the label so it travels with an item copied out of the response.
+  const where =
+    alert.areaMatch === undefined
+      ? ''
+      : `${APPROX_AREA_LABEL_PREFIX}: ${alert.areaMatch.distanceKm.toFixed(1)} km fora do polígono do INMET] `;
+  const label = `${where}${base}`;
   const item: RiskItem = {
     kind: 'official_warning',
     label,
@@ -279,7 +294,7 @@ export async function getSevereRisk(
         convectiveUpcoming.some((a) => a.attribution.source === 'inmet')
       ) {
         gaps.push(
-          'Avisos do INMET são casados por polígono aproximado; a área oficial é por município e o município do ponto não foi resolvido.',
+          `Avisos do INMET são casados pelo polígono publicado, mais uma folga de ${INMET_POLYGON_TOLERANCE_KM} km em volta dele porque o polígono é um envelope aproximado que corta municípios listados; a área oficial é a lista de municípios e o município do ponto não foi resolvido. Um aviso casado por essa folga diz isso no próprio \`label\`, que começa por \`${APPROX_AREA_LABEL_PREFIX}\`.`,
         );
       }
     } else {

@@ -405,6 +405,153 @@ describe('upcoming warnings: summaries when active and upcoming coexist, and sev
   });
 });
 
+describe('an INMET warning matched by the polygon tolerance says so in the text', () => {
+  // The place sits 5 km outside the ring of a warning that lists it. The
+  // response must never read as if the place were inside the drawn area.
+  const polygon = JSON.stringify({
+    type: 'Polygon',
+    coordinates: [
+      [
+        [-55, -26],
+        [-54, -26],
+        [-54, -25],
+        [-55, -25],
+        [-55, -26],
+      ],
+    ],
+  });
+  const feed = {
+    hoje: [
+      {
+        id: 20,
+        descricao: 'Tempestade',
+        severidade: 'Grande Perigo',
+        inicio: '2026-10-13 00:00',
+        fim: '2026-10-13 23:59',
+        encerrado: false,
+        municipios: 'Foz do Iguaçu',
+        poligono: polygon,
+      },
+    ],
+    futuro: [],
+  };
+  const fakeFetch: typeof globalThis.fetch = async (input) =>
+    String(input).includes('apiprevmet3')
+      ? new Response(JSON.stringify(feed), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      : new Response('nope', { status: 500 });
+  type R = {
+    isError?: boolean;
+    structuredContent?: { items?: { label: string }[] };
+    content?: { text?: string }[];
+  };
+  const textOf = (r: R): string => r.content?.map((c) => c.text ?? '').join('\n') ?? '';
+  const ask = async (name: string, lat: number, lon: number): Promise<R> => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-13T15:00:00Z'));
+    const { call, close } = await session({ fetch: fakeFetch });
+    try {
+      return (await call('tools/call', { name, arguments: { lat, lon } })) as R;
+    } finally {
+      await close();
+      vi.useRealTimers();
+    }
+  };
+
+  it('nimbai_get_summary warns that the place is OUTSIDE the polygon', async () => {
+    const r = await ask('nimbai_get_summary', -25.5, -55.05);
+    expect(r.isError).toBeFalsy();
+    expect(textOf(r)).toContain('APPROXIMATE area match');
+    expect(textOf(r)).toContain('OUTSIDE the polygon');
+  });
+
+  it('nimbai_get_severe_risk warns, and the item label carries the marker', async () => {
+    const r = await ask('nimbai_get_severe_risk', -25.5, -55.05);
+    expect(r.isError).toBeFalsy();
+    expect(textOf(r)).toContain('APPROXIMATE area match');
+    expect(r.structuredContent?.items?.[0]?.label).toContain('[ÁREA APROXIMADA');
+  });
+
+  it('warns even when nothing is in force and only an upcoming warning is approximate', async () => {
+    const later = {
+      hoje: [],
+      futuro: [{ ...feed.hoje[0], id: 21, inicio: '2026-10-14 00:00', fim: '2026-10-14 23:59' }],
+    };
+    const laterFetch: typeof globalThis.fetch = async (input) =>
+      String(input).includes('apiprevmet3')
+        ? new Response(JSON.stringify(later), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        : new Response('nope', { status: 500 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-13T15:00:00Z'));
+    const { call, close } = await session({ fetch: laterFetch });
+    try {
+      const r = (await call('tools/call', {
+        name: 'nimbai_get_summary',
+        arguments: { lat: -25.5, lon: -55.05 },
+      })) as R;
+      const text = textOf(r);
+      expect(text).toContain('NOT in force yet');
+      expect(text).toContain('APPROXIMATE area match');
+    } finally {
+      await close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('nimbai_get_alerts warns too, in its own lead sentence', async () => {
+    const r = await ask('nimbai_get_alerts', -25.5, -55.05);
+    expect(r.isError).toBeFalsy();
+    const text = textOf(r);
+    expect(text).toContain('active official alert(s)');
+    expect(text).toContain('APPROXIMATE area match');
+  });
+
+  it('nimbai_get_severe_risk warns when only the upcoming warning is approximate', async () => {
+    const later = {
+      hoje: [],
+      futuro: [{ ...feed.hoje[0], id: 22, inicio: '2026-10-14 00:00', fim: '2026-10-14 23:59' }],
+    };
+    const laterFetch: typeof globalThis.fetch = async (input) =>
+      String(input).includes('apiprevmet3')
+        ? new Response(JSON.stringify(later), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        : new Response('nope', { status: 500 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-13T15:00:00Z'));
+    const { call, close } = await session({ fetch: laterFetch });
+    try {
+      const r = (await call('tools/call', {
+        name: 'nimbai_get_severe_risk',
+        arguments: { lat: -25.5, lon: -55.05 },
+      })) as R;
+      const text = textOf(r);
+      expect(text).toContain('No official warning in force');
+      expect(text).toContain('APPROXIMATE area match');
+    } finally {
+      await close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('says none of it when the place really is inside the polygon', async () => {
+    const summary = await ask('nimbai_get_summary', -25.5, -54.5);
+    expect(textOf(summary)).toContain('active official alert(s)');
+    expect(textOf(summary)).not.toContain('APPROXIMATE area match');
+    const severe = await ask('nimbai_get_severe_risk', -25.5, -54.5);
+    expect(textOf(severe)).not.toContain('APPROXIMATE area match');
+    const plain = await ask('nimbai_get_alerts', -25.5, -54.5);
+    expect(textOf(plain)).not.toContain('APPROXIMATE area match');
+    expect(severe.structuredContent?.items?.[0]?.label).toBe('Tempestade');
+  });
+});
+
 describe('nimbai_get_alerts with a bbox', () => {
   it('queries the bbox instead of collapsing it to its centre point', async () => {
     const seen: string[] = [];

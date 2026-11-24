@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
+  APPROX_AREA_LABEL_PREFIX,
   HttpClient,
   SourceError,
   attributionOf,
@@ -95,6 +96,14 @@ const INMET_POLYGON_CAVEAT =
   ' (the INMET ones are matched by an approximate polygon and may not apply to the exact spot)';
 
 /**
+ * Said when a described warning was matched by the polygon tolerance, i.e. the
+ * place is OUTSIDE the area INMET drew. Without this the alert reads as if the
+ * place were inside it, which is the one thing it is known not to be.
+ */
+const OUTSIDE_POLYGON_CAVEAT =
+  ' WARNING: at least one of these is an APPROXIMATE area match — the place is OUTSIDE the polygon INMET drew and its municipality was not resolved. Say so, and send the user to the official municipality list at the alert `url`.';
+
+/**
  * An empty alert list means three different things depending on which sources
  * answered, and saying "no alert found" for all three is a false all-clear.
  * The sentence always names what was actually consulted.
@@ -104,7 +113,14 @@ export function alertSummary(
   consulted: ConsultedSource[],
   upcomingCount: number,
   inmetUpcoming: boolean,
+  /**
+   * True when any warning described here — in force or not — was matched by
+   * the INMET polygon tolerance. It has to reach every branch: the caveat
+   * matters just as much when nothing is in force yet.
+   */
+  outsidePolygon = false,
 ): string {
+  const outside = outsidePolygon ? OUTSIDE_POLYGON_CAVEAT : '';
   const failed = consulted.filter((c) => c.state === 'failed').map((c) => c.source);
   const answered = consulted.filter((c) => c.state === 'ok').map((c) => c.source);
   // Warnings that have not begun are announced, never folded into the count of
@@ -117,22 +133,22 @@ export function alertSummary(
     const base = `${count} active official alert(s). Reproduce the official text verbatim, with its source and time.${later}`;
     // A partial list is still a short list: say so, or the user reads it as complete.
     return failed.length > 0
-      ? `${base} ${failed.join(', ')} FAILED, so this list may be incomplete.`
-      : base;
+      ? `${base} ${failed.join(', ')} FAILED, so this list may be incomplete.${outside}`
+      : `${base}${outside}`;
   }
   if (failed.length > 0) {
     return (
       `No alert from the sources that answered, but ${failed.join(', ')} FAILED — ` +
-      `this is NOT an all-clear.${later} Tell the user the source is unavailable and point them at their official authority.`
+      `this is NOT an all-clear.${later} Tell the user the source is unavailable and point them at their official authority.${outside}`
     );
   }
   if (answered.length === 0) {
     return (
       'No alert source covers this location, so NimbAI cannot say whether a warning is in force. ' +
-      'Tell the user to check their national weather service.'
+      `Tell the user to check their national weather service.${outside}`
     );
   }
-  return `No active official alert from ${answered.join(', ')}.${later} Absence of an alert is not absence of risk.`;
+  return `No active official alert from ${answered.join(', ')}.${later} Absence of an alert is not absence of risk.${outside}`;
 }
 
 /**
@@ -308,12 +324,18 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
               ? `${alerts.alerts.length} active official alert(s): ${alerts.alerts.map((a) => a.event).join(', ')}.` +
                 (alerts.upcoming.length > 0
                   ? ` ${alerts.upcoming.length} more start LATER and are NOT in force yet (see alerts_upcoming): ${alerts.upcoming.map((a) => a.event).join(', ')}.`
+                  : '') +
+                ([...alerts.alerts, ...alerts.upcoming].some((a) => a.areaMatch !== undefined)
+                  ? OUTSIDE_POLYGON_CAVEAT
                   : '')
               : alertSummary(
                   0,
                   alerts.consulted,
                   alerts.upcoming.length,
                   alerts.upcoming.some((a) => a.attribution.source === 'inmet'),
+                  // Nothing in force, but an upcoming warning can still be an
+                  // approximate match, and that is just as misleading unsaid.
+                  alerts.upcoming.some((a) => a.areaMatch !== undefined),
                 );
 
         return ok({
@@ -414,6 +436,7 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
             result.consulted,
             result.upcoming.length,
             result.upcoming.some((a) => a.attribution.source === 'inmet'),
+            [...result.alerts, ...result.upcoming].some((a) => a.areaMatch !== undefined),
           ),
           data: {
             alerts: result.alerts,
@@ -608,14 +631,22 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
           result.upcoming.length > 0
             ? ` ${result.upcoming.length} more official warning(s) matched to this area${result.upcoming.some((i) => i.attribution.source === 'inmet') ? INMET_POLYGON_CAVEAT : ''} start LATER and are NOT in force yet: see \`upcoming\`.`
             : '';
+        const approxNote = [...result.items, ...result.upcoming].some((i) =>
+          i.label.includes(APPROX_AREA_LABEL_PREFIX),
+        )
+          ? OUTSIDE_POLYGON_CAVEAT
+          : '';
+        // `approxNote` goes on every branch: an approximate match can be the
+        // upcoming warning alone, and "nothing in force" is exactly when a
+        // reader is least likely to go look at the labels.
         const summary =
           warnings.length > 0
-            ? `${warnings.length} official warning(s) in force. Lead with them and cite the authority.${laterNote}`
+            ? `${warnings.length} official warning(s) in force. Lead with them and cite the authority.${laterNote}${approxNote}`
             : result.warnings === 'failed'
-              ? `The official-warning lookup FAILED, so NimbAI cannot say whether a warning is in force — this is NOT an all-clear. ${others} other risk signal(s); read gaps.${laterNote}`
+              ? `The official-warning lookup FAILED, so NimbAI cannot say whether a warning is in force — this is NOT an all-clear. ${others} other risk signal(s); read gaps.${laterNote}${approxNote}`
               : result.warnings === 'outside'
-                ? `No warning source covers this point, so NimbAI cannot say whether a warning is in force. ${others} other risk signal(s); read gaps.`
-                : `No official warning in force per the sources that answered.${laterNote} ${others} other risk signal(s). Absence of a warning is not absence of risk.`;
+                ? `No warning source covers this point, so NimbAI cannot say whether a warning is in force. ${others} other risk signal(s); read gaps.${approxNote}`
+                : `No official warning in force per the sources that answered.${laterNote} ${others} other risk signal(s). Absence of a warning is not absence of risk.${approxNote}`;
         return ok({
           summary,
           data: {

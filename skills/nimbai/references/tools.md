@@ -14,7 +14,7 @@ alternativa; quando só o `bbox` é dado, o centro dele é usado como ponto.
 | `nimbai_search_location` | `query`, ou `lat`+`lon` | `candidates[] {id, name, admin, country, countryCode, lat, lon, timezone, population}` |
 | `nimbai_get_summary` | ponto ou `bbox` (+ `detail`) | `observed`, `observed_coverage`, `modelled`, `forecast`, `alerts[]`, `alerts_upcoming[]`, `alerts_coverage`, `alerts_consulted`, `unavailable` |
 | `nimbai_get_forecast` | ponto ou `bbox` (+ `hours` ou `days`) | `forecast {model, run, times[], variables{nome:{unit, values[]}}}` |
-| `nimbai_get_alerts` | ponto ou `bbox` (+ `severity[]`) | `alerts[] {event, severity, urgency, certainty, tags[], areaDescription, onset, expires, text, url}`, `upcoming[]` (mesmos campos), `coverage`, `consulted[]` |
+| `nimbai_get_alerts` | ponto ou `bbox` (+ `severity[]`) | `alerts[] {event, severity, urgency, certainty, tags[], areaDescription, areaMatch?, onset, expires, text, url}`, `upcoming[]` (mesmos campos), `coverage`, `consulted[]` |
 | `nimbai_get_satellite_latest` | ponto ou `bbox` (+ `product`) | `image`, `satellite`, `coverage` |
 | `nimbai_get_radar_latest` | ponto ou `bbox` | `image`, `sites[] {id, name, lat, lon, rangeKm}`, `coverage`, `gaps[]` |
 | `nimbai_get_imagery_loop` | `layer` + ponto ou `bbox` (+ `frames`) | `frames[]` (cronológico, ≤24), `coverage` |
@@ -97,9 +97,17 @@ duas curvas é o CAPE.
   **não serve** essas imagens: nenhum desses operadores publica licença de reuso.
 - **Sondagem é de modelo**: não há radiossonda. Sem CAPE observado, sem sondagem do Wyoming.
 - **Brasil**: não existe aviso oficial de **tornado** por polígono. Os avisos do INMET trazem um
-  `poligono`, mas é um envelope aproximado: a área oficial é a lista de municípios, e o servidor não
-  resolve em qual município o ponto está. Um aviso listado pode não valer para o local exato, e estar
-  fora do polígono não garante ausência de aviso.
+  `poligono`, mas é um envelope aproximado desenhado em volta da lista de municípios, e a
+  simplificação corta municípios que o aviso lista: a área oficial é a lista, e o servidor não
+  resolve em qual município o ponto está. Por isso o casamento aceita **25 km de folga** em volta do
+  polígono. **Um aviso aceito por essa folga se identifica, e você precisa repassar isso:** ele traz
+  `areaMatch {kind, distanceKm, toleranceKm}`, o `areaDescription` começa por
+  `CASAMENTO APROXIMADO (NimbAI)` com a distância, e no `nimbai_get_severe_risk` — que não tem
+  `areaDescription` — o `label` começa por `[ÁREA APROXIMADA`. Nesses casos **o local está FORA da
+  área desenhada**: diga isso ao usuário e mande conferir a cidade dele na lista de municípios do
+  documento oficial em `url` (é um CAP 1.2 com a lista completa; o `areaDescription` mostra só os 15
+  primeiros). Um aviso listado pode não valer para o local exato, e estar fora do polígono não
+  garante ausência de aviso.
 - **Avisos que ainda não começaram** (NWS e INMET): vêm em `upcoming` (`alerts_upcoming` no
   `nimbai_get_summary`), nunca em `alerts`/`items`. Não estão em vigor: apresente-os como "vem
   aí", jamais como ativos, e não os some à contagem dos ativos. O início é `onset` no NWS (na falta

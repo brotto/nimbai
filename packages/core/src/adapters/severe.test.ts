@@ -147,19 +147,29 @@ describe('getSevereRisk - outside the US', () => {
     expect(items[0]?.attribution.source).toBe('inmet');
     expect(items[0]?.detail).toContain('Chuva entre 20 e 30 mm/h');
     expect(gaps).toContain('Não existe aviso oficial de tornado por polígono no Brasil.');
-    expect(gaps.join(' ')).toContain('polígono aproximado');
+    expect(gaps.join(' ')).toContain('folga de 25 km');
+    expect(gaps.join(' ')).toContain('a área oficial é a lista de municípios');
+    expect(gaps.join(' ')).toContain('[ÁREA APROXIMADA');
     expect(coverage).toContain('SPC Convective Outlook não consultado');
   });
 
-  // 56046 (Tempestade) starts on the 14th and covers the Mato Grosso do Sul point below (outside the in-force 56014); 56038 (Chuvas
-  // Intensas, not convective) covers Manaus. At 13 Oct 11:00 Brasília neither
-  // is in force.
+  // 56046 (Tempestade) starts on the 14th and contains the Mato Grosso do Sul
+  // point below; the in-force 56014 passes 0.46 km from it, inside the polygon
+  // tolerance, so both reach this point and must land in different lists.
+  // 56038 (Chuvas Intensas, not convective) covers Manaus, 137 km outside
+  // 56014 and so beyond the tolerance.
   it('Brazil: an upcoming convective warning is returned apart from `items`, marked not in force', async () => {
     const { items, upcoming, coverage, gaps } = await getSevereRisk(client(), {
       lat: -23.5,
       lon: -55.5,
     });
-    expect(items.filter((i) => i.kind === 'official_warning')).toEqual([]);
+    // The in-force one is an item. Its ring passes 0.46 km from this point, so
+    // the label has to carry the approximate-area marker: `RiskItem` has no
+    // `areaDescription`, and without this the warning would read as if the
+    // point were inside the official area.
+    expect(items.map((i) => i.label)).toEqual([
+      '[ÁREA APROXIMADA: 0.5 km fora do polígono do INMET] Tempestade',
+    ]);
     expect(upcoming).toHaveLength(1);
     expect(upcoming[0]?.kind).toBe('official_warning');
     expect(upcoming[0]?.label).toBe(
@@ -168,7 +178,7 @@ describe('getSevereRisk - outside the US', () => {
     expect(upcoming[0]?.validFrom).toBe('2026-10-14 00:00');
     expect(upcoming[0]?.attribution.source).toBe('inmet');
     expect(coverage).toContain('`upcoming`');
-    expect(gaps.join(' ')).toContain('polígono aproximado');
+    expect(gaps.join(' ')).toContain('folga de 25 km');
   });
 
   it('Brazil: an upcoming warning that is not convective is not surfaced as severe-weather risk', async () => {
@@ -180,7 +190,15 @@ describe('getSevereRisk - outside the US', () => {
   it('Brazil: an in-force warning is in `items`, never in `upcoming`', async () => {
     const { items, upcoming } = await getSevereRisk(client(), { lat: -25.54, lon: -54.58 });
     expect(items.map((i) => i.label)).toEqual(['Tempestade']);
-    expect(upcoming).toEqual([]);
+    // 56046 starts tomorrow and its ring passes 0.61 km from this point, so
+    // the tolerance reaches it: it belongs in `upcoming`, never in `items`,
+    // and its label carries both markers.
+    expect(upcoming.map((i) => i.label)).toEqual([
+      '[AINDA NÃO EM VIGOR; início 2026-10-14 00:00 horário de Brasília (UTC-3)] ' +
+        '[ÁREA APROXIMADA: 0.6 km fora do polígono do INMET] Tempestade',
+    ]);
+    // The one the point really is inside carries no marker.
+    expect(items.map((i) => i.label)).toEqual(['Tempestade']);
   });
 
   it('Germany: no request, no items, and the gaps say why', async () => {
