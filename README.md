@@ -3,9 +3,11 @@
 **Inteligência meteorológica para agentes de IA e para pessoas.**
 Um servidor MCP open source (MIT) que entrega, em tempo quase real, imagens de satélite, radar e raios, previsões, alertas oficiais e risco de tempo severo a qualquer harness (Claude Desktop/Code, Codex/ChatGPT, Hermes Agent, OpenClaw, Kimi, Cursor, Gemini CLI, VS Code).
 
+Página do projeto: **<https://nimbai.brotto.io>**
+
 A cobertura não é uniforme no mundo e as respostas dizem isso: previsão e sondagem são globais; satélite é GOES-19 (NOAA STAR) nas Américas e, via NASA GIBS, GOES-Oeste e Himawari em tempo quase real — mas na Europa, África e Oceano Índico só há um composto diário de órbita polar, que **não é tempo real** e não tem vapor d'água nem loop; **radar é só dos EUA**, **raios só do campo de visão do GOES-East**, e alertas oficiais só do NWS (EUA) e do INMET (Brasil). Fora da cobertura, a resposta diz o que não foi consultado. Só o radar indica o **operador** do serviço local, e só na América do Sul (REDEMET/DECEA, SMN/SINARAME, OHMC); as outras ferramentas trazem apenas o aviso de seguir a autoridade oficial — NWS, INMET/Defesa Civil, MeteoAlarm ou a local.
 
-> **Status: Fase 1 (MCP MVP), em construção.** O que funciona hoje é o servidor MCP por stdio, rodando a partir deste repositório. **Ainda não existem:** pacote publicado no npm, servidor remoto hospedado e site com mapa — todos planejados, nenhum disponível. Nada aqui substitui avisos oficiais. Não use para proteção de vida ou propriedade.
+> **Status: Fase 1 (MCP MVP), em construção.** O que funciona hoje é o servidor MCP por stdio, rodando a partir deste repositório. **Ainda não existem:** pacote publicado no npm, servidor remoto hospedado e site com mapa — todos planejados, nenhum disponível. A página em <https://nimbai.brotto.io> é a página do projeto, não o site com mapa da Fase 2: ela descreve o que existe aqui e não consulta fonte nenhuma. Nada aqui substitui avisos oficiais. Não use para proteção de vida ou propriedade.
 
 ## Usar o MCP (local, sem chaves)
 
@@ -52,7 +54,7 @@ Lista completa e textos de atribuição em `ATTRIBUTIONS.md`, que registra tamb�
 Nenhuma fonte condicional está implementada hoje: as chaves da seção BYOK do `.env.example` são para fontes futuras e **nenhuma delas é lida pelo código atual**. A única variável de ambiente em uso em todo o `packages/` é `NWS_USER_AGENT` — uma string de contato que o serviço americano pede, não uma credencial.
 
 ## Estrutura
-`packages/core` (adaptadores) · `packages/mcp` (servidor MCP por stdio) · `skills/nimbai` (SKILL.md).
+`packages/core` (adaptadores) · `packages/mcp` (servidor MCP por stdio) · `skills/nimbai` (SKILL.md) · `apps/site` (a página em `nimbai.brotto.io`: HTML estático, sem build, servido por Cloudflare Workers Static Assets).
 As pastas `apps/api`, `apps/web` e `services/ingest` contêm hoje **apenas um README** descrevendo o que serão.
 
 ## Planejado
