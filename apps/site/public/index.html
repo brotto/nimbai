@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>NimbAI — servidor MCP de meteorologia</title>
+    <meta
+      name="description"
+      content="Servidor MCP open source que entrega satélite, radar, raios, previsão, sondagem, alertas oficiais e risco de tempo severo a agentes de IA."
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%9B%88%EF%B8%8F%3C/text%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        --bg: #fbfcfd;
+        --panel: #ffffff;
+        --border: #dfe4ea;
+        --ink: #11161d;
+        --muted: #5b6672;
+        --accent: #1d5fa8;
+        --accent-soft: #eaf1f9;
+        --warn-bd: #e0b650;
+        --warn-bg: #fdf7e7;
+        --warn-ink: #6b4e06;
+        --code-bg: #f2f4f7;
+        --radius: 10px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d1117;
+          --panel: #141a22;
+          --border: #263040;
+          --ink: #e7edf4;
+          --muted: #98a4b3;
+          --accent: #6fb0ef;
+          --accent-soft: #15243a;
+          --warn-bd: #6b5416;
+          --warn-bg: #241e0c;
+          --warn-ink: #e8cf8c;
+          --code-bg: #0b0f15;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        -webkit-text-size-adjust: 100%;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          16px/1.65 system-ui,
+          -apple-system,
+          'Segoe UI',
+          Roboto,
+          Helvetica,
+          Arial,
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 0 16px;
+      }
+      a {
+        color: var(--accent);
+      }
+      code,
+      pre {
+        font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+        font-size: 0.875em;
+      }
+      code {
+        background: var(--code-bg);
+        border-radius: 4px;
+        padding: 0.12em 0.38em;
+        overflow-wrap: anywhere;
+      }
+      pre {
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 14px 16px;
+        overflow-x: auto;
+        margin: 10px 0 0;
+      }
+      pre code {
+        background: none;
+        padding: 0;
+      }
+      h1,
+      h2,
+      h3 {
+        line-height: 1.25;
+        letter-spacing: -0.015em;
+      }
+      h2 {
+        font-size: 1.3rem;
+        margin: 0 0 14px;
+      }
+      h3 {
+        font-size: 0.95rem;
+        margin: 22px 0 0;
+      }
+      section {
+        padding: 38px 0;
+        border-top: 1px solid var(--border);
+      }
+
+      header {
+        padding: 60px 0 44px;
+      }
+      .mark {
+        margin: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        font-weight: 680;
+        font-size: 1.6rem;
+        letter-spacing: -0.03em;
+      }
+      .mark svg {
+        width: 30px;
+        height: 30px;
+        color: var(--accent);
+      }
+      .tagline {
+        font-size: 1.32rem;
+        font-weight: 600;
+        line-height: 1.35;
+        margin: 20px 0 0;
+        max-width: 34ch;
+      }
+      .lede {
+        color: var(--muted);
+        margin: 14px 0 0;
+        max-width: 68ch;
+      }
+      .cta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 26px;
+      }
+      .btn {
+        display: inline-block;
+        padding: 9px 16px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--ink);
+        text-decoration: none;
+        font-size: 0.9rem;
+        font-weight: 550;
+      }
+      .btn.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      @media (prefers-color-scheme: dark) {
+        .btn.primary {
+          color: #0d1117;
+        }
+      }
+      .btn:hover {
+        border-color: var(--accent);
+      }
+
+      .notice {
+        border: 1px solid var(--warn-bd);
+        background: var(--warn-bg);
+        color: var(--warn-ink);
+        border-radius: var(--radius);
+        padding: 15px 17px;
+        margin-top: 30px;
+        font-size: 0.925rem;
+      }
+      .notice strong {
+        display: block;
+        margin-bottom: 4px;
+      }
+      .notice p {
+        margin: 0;
+      }
+
+      .tools {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+        gap: 9px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .tools li {
+        border: 1px solid var(--border);
+        background: var(--panel);
+        border-radius: 8px;
+        padding: 11px 13px;
+      }
+      .tools b {
+        display: block;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--accent);
+        overflow-wrap: anywhere;
+      }
+      .tools span {
+        display: block;
+        color: var(--muted);
+        font-size: 0.855rem;
+        line-height: 1.5;
+        margin-top: 3px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.915rem;
+      }
+      th,
+      td {
+        text-align: left;
+        vertical-align: top;
+        padding: 11px 12px;
+        border-bottom: 1px solid var(--border);
+      }
+      th {
+        font-size: 0.74rem;
+        text-transform: uppercase;
+        letter-spacing: 0.07em;
+        color: var(--muted);
+        font-weight: 600;
+      }
+      tbody th {
+        font-size: 0.915rem;
+        text-transform: none;
+        letter-spacing: 0;
+        color: var(--ink);
+        white-space: nowrap;
+      }
+      .scope {
+        display: inline-block;
+        font-size: 0.75rem;
+        font-weight: 650;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        white-space: nowrap;
+      }
+      .scroll {
+        overflow-x: auto;
+      }
+
+      .note {
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      ul.plain {
+        padding-left: 1.15em;
+        color: var(--muted);
+        font-size: 0.925rem;
+      }
+      ul.plain li {
+        margin: 5px 0;
+      }
+      ul.plain strong {
+        color: var(--ink);
+        font-weight: 600;
+      }
+
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 30px 0 60px;
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+      footer p {
+        margin: 0 0 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1 class="mark">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            aria-hidden="true"
+          >
+            <path
+              d="M6.5 17a4.5 4.5 0 0 1-.6-8.96 5.5 5.5 0 0 1 10.6-1.3A4 4 0 0 1 18 17H6.5Z"
+              stroke-linejoin="round"
+            />
+            <path d="m12.6 14-2.3 3.6h2.9L11.2 22" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          NimbAI
+        </h1>
+
+        <p class="tagline">Inteligência meteorológica para agentes de IA e para pessoas.</p>
+
+        <p class="lede">
+          Servidor MCP open source (MIT) que entrega, em tempo quase real, imagens de satélite,
+          radar e raios, previsões, sondagens, alertas oficiais e risco de tempo severo a qualquer
+          harness — Claude Desktop e Code, Codex, Hermes, OpenClaw, Kimi, Cursor, Gemini CLI, VS
+          Code.
+        </p>
+
+        <div class="cta">
+          <a class="btn primary" href="https://github.com/brotto/nimbai">Ver no GitHub</a>
+          <a class="btn" href="#instalar">Como instalar</a>
+          <a class="btn" href="#cobertura">Cobertura</a>
+        </div>
+
+        <div class="notice">
+          <strong>Fase 1 (MCP MVP), em construção.</strong>
+          <p>
+            O que funciona hoje é o servidor MCP por stdio, rodando a partir do repositório.
+            <em>Ainda não existem</em> pacote publicado no npm, servidor remoto hospedado nem site
+            com mapa — todos planejados, nenhum disponível. Nada aqui substitui avisos oficiais. Não
+            use para proteção de vida ou propriedade.
+          </p>
+        </div>
+      </header>
+
+      <main>
+        <section id="tools">
+          <h2>As 11 ferramentas</h2>
+          <ul class="tools">
+            <li>
+              <b>nimbai_search_location</b>
+              <span>Resolve um lugar em candidatos com país, estado e coordenadas.</span>
+            </li>
+            <li>
+              <b>nimbai_get_summary</b>
+              <span>Condições atuais, próximas horas e alertas ativos num só retorno.</span>
+            </li>
+            <li>
+              <b>nimbai_get_forecast</b>
+              <span>Previsão horária, global.</span>
+            </li>
+            <li>
+              <b>nimbai_get_alerts</b>
+              <span
+                >Alertas oficiais com o texto íntegro e, quando a fonte os informa, início, fim e
+                URL.</span
+              >
+            </li>
+            <li>
+              <b>nimbai_get_satellite_latest</b>
+              <span
+                >A imagem mais recente para o ponto — em geral sem hora de observação; a resposta
+                traz a latência típica.</span
+              >
+            </li>
+            <li>
+              <b>nimbai_get_radar_latest</b>
+              <span>Radar meteorológico — hoje só dos Estados Unidos.</span>
+            </li>
+            <li>
+              <b>nimbai_get_imagery_loop</b>
+              <span>Até 24 quadros para ver a evolução, não só o instante.</span>
+            </li>
+            <li>
+              <b>nimbai_get_lightning</b>
+              <span
+                >Densidade de flashes do GLM do GOES-East, não rede terrestre. Janela fixa pela
+                NOAA, sem contagem nem distância. Não é proteção contra raios.</span
+              >
+            </li>
+            <li>
+              <b>nimbai_get_sounding</b>
+              <span
+                >Perfil vertical de modelo em números — sem balão e sem gráfico — com CAPE, CIN,
+                cisalhamento e helicidade.</span
+              >
+            </li>
+            <li>
+              <b>nimbai_get_severe_risk</b>
+              <span
+                >Aviso oficial em vigor e prognóstico do SPC (só EUA continentais), sempre
+                distinguidos. Ambiente favorável (STP/SCP) ainda não é emitido.</span
+              >
+            </li>
+            <li>
+              <b>nimbai_get_sources_status</b>
+              <span
+                >Se cada fonte está acessível e a latência típica de cada uma. Para quando uma
+                imagem parecer velha ou uma ferramenta falhar.</span
+              >
+            </li>
+          </ul>
+          <h3>Atribuição em toda resposta</h3>
+          <p class="note">
+            Toda resposta de dados bem-sucedida traz <code>attribution</code>: os créditos das
+            fontes cujos dados aparecem naquela resposta. Imagens vêm sempre como URL, nunca
+            embutidas, com <code>layer</code> e — quando a fonte informa — <code>validTime</code>,
+            <code>bbox</code>, <code>legend</code> e <code>sourceLatencyMin</code>. Quando a hora
+            não é informada, a resposta diz isso em vez de estimar.
+          </p>
+        </section>
+
+        <section id="cobertura">
+          <h2>A cobertura não é uniforme — e a resposta diz isso</h2>
+          <p class="note" style="margin-top: -6px">
+            Esta é a parte que a maioria das integrações esconde. Fora da cobertura, o NimbAI
+            declara o que não foi consultado em vez de omitir em silêncio.
+          </p>
+          <div class="scroll" tabindex="0" role="region" aria-label="Cobertura por camada">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Camada</th>
+                  <th scope="col">Alcance</th>
+                  <th scope="col">Onde vale</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Previsão e sondagem</th>
+                  <td><span class="scope">Global</span></td>
+                  <td>Qualquer ponto do planeta.</td>
+                </tr>
+                <tr>
+                  <th scope="row">Satélite</th>
+                  <td><span class="scope">Parcial</span></td>
+                  <td>
+                    GOES-19 nas Américas e, via NASA GIBS, GOES-Oeste e Himawari, em tempo quase
+                    real. Na Europa, África e Oceano Índico só há um composto diário de órbita
+                    polar, que
+                    <strong>não é tempo real</strong> e não tem vapor d'água nem loop.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Radar</th>
+                  <td><span class="scope">Só EUA</span></td>
+                  <td>
+                    Fora dos Estados Unidos não há radar. Na América do Sul a resposta nomeia quem
+                    opera o serviço local — REDEMET/DECEA, SMN/SINARAME, OHMC.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Raios</th>
+                  <td><span class="scope">GOES-East</span></td>
+                  <td>Apenas o campo de visão do GOES-East.</td>
+                </tr>
+                <tr>
+                  <th scope="row">Alertas oficiais</th>
+                  <td><span class="scope">EUA e Brasil</span></td>
+                  <td>
+                    NWS e INMET. O MeteoAlarm está catalogado mas <strong>não é consultado</strong>:
+                    o feed identifica áreas por nome e código, sem geometria, e um ponto não pode
+                    ser casado com um aviso europeu. A resposta declara esse motivo.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="instalar">
+          <h2>Instalar</h2>
+          <p class="note" style="margin-top: -6px">
+            Sem chaves de API. Requer Node 22 ou mais novo e pnpm 10.
+          </p>
+          <pre><code>git clone https://github.com/brotto/nimbai.git
+cd nimbai
+pnpm install
+pnpm build</code></pre>
+          <p class="note" style="margin-top: 14px">
+            O build produz o servidor em <code>packages/mcp/dist/bin/stdio.js</code>. Use o
+            <strong>caminho absoluto</strong> dele na configuração do seu harness.
+          </p>
+
+          <h3>Claude Code (<code>.mcp.json</code>) e Claude Desktop</h3>
+          <pre><code>{
+  "mcpServers": {
+    "nimbai": {
+      "command": "node",
+      "args": ["/caminho/para/nimbai/packages/mcp/dist/bin/stdio.js"]
+    }
+  }
+}</code></pre>
+
+          <h3>Codex (<code>~/.codex/config.toml</code>)</h3>
+          <pre><code>[mcp_servers.nimbai]
+command = "node"
+args = ["/caminho/para/nimbai/packages/mcp/dist/bin/stdio.js"]</code></pre>
+
+          <p class="note" style="margin-top: 14px">
+            Hermes, OpenClaw, Kimi, Cursor e Gemini CLI usam o mesmo <code>command</code> e os
+            mesmos <code>args</code>. Há também uma skill para o modelo em
+            <code>skills/nimbai/SKILL.md</code>, no repositório.
+          </p>
+        </section>
+
+        <section id="fontes">
+          <h2>Fontes</h2>
+          <p class="note" style="margin-top: -6px">
+            Uma fonte só entra no catálogo se seus termos permitirem uso comercial, ou se estiver
+            explicitamente marcada como <code>termsPending</code> — e nesse caso é tratada como não
+            liberada para o produto pago. Há um ponto em aberto sobre o Himawari.
+          </p>
+          <ul class="plain">
+            <li>
+              <strong>Em uso hoje:</strong> NOAA/NWS, SPC, NOAA STAR, NASA GIBS, NOAA Aviation
+              Weather (METAR), INMET e Open-Meteo.
+            </li>
+            <li>
+              <strong>Open-Meteo:</strong> o dado é CC BY 4.0, mas o endpoint gratuito é de uso não
+              comercial. Serve a este servidor MIT da comunidade e não está liberada para uma versão
+              paga.
+            </li>
+            <li>
+              <strong>Em aberto:</strong> o Himawari chega pelas camadas da NASA GIBS, e não foi
+              confirmado se os termos de uso comercial da JMA alcançam essa via. Nessas imagens o
+              crédito emitido é só o da GIBS, sem &ldquo;Source: Japan Meteorological Agency&rdquo;.
+              A resolver antes de qualquer uso comercial.
+            </li>
+            <li>
+              <strong>Recusadas por licença:</strong> Blitzortung, RainViewer, imagens do CPTEC/INPE
+              sem autorização, NICT Himawari, Zoom Earth e o embed da Windy.
+            </li>
+          </ul>
+          <p class="note">
+            Lista completa, textos obrigatórios de atribuição e os pontos de termos pendentes estão
+            em
+            <a href="https://github.com/brotto/nimbai/blob/main/ATTRIBUTIONS.md">ATTRIBUTIONS.md</a
+            >.
+          </p>
+          <p class="note">
+            We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse
+            Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS).
+            Source: NOAA/NWS. Fonte: INMET. Weather data by Open-Meteo.com.
+          </p>
+        </section>
+
+        <section id="planejado">
+          <h2>Planejado</h2>
+          <ul class="plain">
+            <li>
+              <strong>Fase 2 — Site MVP:</strong> mapa MapLibre com deck.gl, camadas de satélite,
+              radar, raios e alertas, timeline de 24 h, login. Sem IA e sem cobrança nesta fase.
+            </li>
+            <li>
+              <strong>Fase 3 — IA e assinatura:</strong> servidor MCP hospedado com autenticação e
+              quotas, assistente que explica e navega o mapa.
+            </li>
+            <li>
+              <strong>Fase 4 — Tornado e Brasil:</strong> camada de risco tornádico. STP e SCP
+              <strong>não são calculados</strong> hoje, de propósito: a cinemática que exigem
+              depende de convenções de Hemisfério Sul que ainda aguardam revisão de um
+              meteorologista, e essa lacuna é declarada no campo <code>gaps</code> da sondagem.
+            </li>
+            <li>
+              <strong>Publicação no npm:</strong> quando o pacote estiver pronto. Até lá, a
+              instalação é a partir do repositório.
+            </li>
+          </ul>
+        </section>
+      </main>
+
+      <footer>
+        <p>
+          MIT &copy; 2026 Alexandre Brotto ·
+          <a href="https://github.com/brotto/nimbai">github.com/brotto/nimbai</a>
+        </p>
+        <p>
+          Os dados têm termos próprios. Nada neste site ou no servidor substitui avisos oficiais —
+          siga o NWS, o INMET e a Defesa Civil ou a autoridade local. Não use para proteção de vida
+          ou propriedade.
+        </p>
+      </footer>
+    </div>
+  </body>
+</html>

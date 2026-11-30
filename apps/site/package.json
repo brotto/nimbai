@@ -1,0 +1,11 @@
+{
+  "name": "@nimbai/site",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NimbAI landing page, served by Cloudflare Workers Static Assets.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}
