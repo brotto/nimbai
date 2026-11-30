@@ -1,7 +1,14 @@
 import { InMemoryTransport, type JSONRPCMessage } from '@modelcontextprotocol/server';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { alertSummary, createServer, soundingSummary, type CreateServerOptions } from './server.js';
+import {
+  alertSummary,
+  createServer,
+  rainOutlook,
+  riverLine,
+  soundingSummary,
+  type CreateServerOptions,
+} from './server.js';
 
 const EXPECTED_TOOLS = [
   'nimbai_get_alerts',
@@ -9,6 +16,7 @@ const EXPECTED_TOOLS = [
   'nimbai_get_imagery_loop',
   'nimbai_get_lightning',
   'nimbai_get_radar_latest',
+  'nimbai_get_river_level',
   'nimbai_get_satellite_latest',
   'nimbai_get_severe_risk',
   'nimbai_get_sounding',
@@ -62,7 +70,7 @@ async function session(options: CreateServerOptions = {}): Promise<{
 }
 
 describe('NimbAI MCP server', () => {
-  it('completes a handshake and advertises exactly the eleven nimbai_ tools', async () => {
+  it('completes a handshake and advertises exactly the twelve nimbai_ tools', async () => {
     const { call, close } = await session();
     try {
       const listed = (await call('tools/list')) as {
@@ -942,5 +950,176 @@ describe('the INMET polygon caveat tracks which sources contributed to `upcoming
   it('nimbai_get_severe_risk, neither: no upcoming sentence', async () => {
     const { text } = await severeText(false, false, 35, -77);
     expect(text).not.toContain('LATER');
+  });
+});
+
+describe('rainOutlook', () => {
+  const series = (precip: (number | null)[]) => ({
+    model: 'test',
+    times: precip.map((_, i) => `2026-11-30T${String(i).padStart(2, '0')}:00:00Z`),
+    variables: { precipitation: { unit: 'mm', values: precip } },
+    attribution: { source: 'open-meteo', text: 'x', license: 'y' },
+  });
+
+  it('names the peak hourly rate on both scales, because they disagree', () => {
+    // 20 mm/h is the clearest disagreement: heavy internationally, moderada in Rio.
+    const out = rainOutlook(series([0, 2, 20, 1]));
+    expect(out?.peakMmH).toBe(20);
+    expect(out?.peakAt).toBe('2026-11-30T02:00:00Z');
+    expect(out?.wmo).toBe('heavy');
+    expect(out?.cemadenRj).toBe('moderate');
+    expect(out?.text).toContain('heavy rain');
+    expect(out?.text).toContain('chuva moderada');
+    // It must never read as a measurement.
+    expect(out?.text).toContain('not a measurement');
+    // Nor claim an authority for an edge nobody published: 20 mm/h sits in the
+    // wmo `heavy` band, whose 10 mm/h lower edge is conventional, not WMO's.
+    expect(out?.text).toContain('conventional five-band scale');
+    expect(out?.text).not.toContain('international scale');
+    // Open-Meteo `precipitation` counts snow as water equivalent.
+    expect(out?.text).toContain('counts snow as its water equivalent');
+  });
+
+  it('says plainly that there is no precipitation rather than calling zero a band', () => {
+    const out = rainOutlook(series([0, 0, 0]));
+    expect(out?.peakMmH).toBe(0);
+    expect(out?.text).toBe('The model has no precipitation in this window.');
+  });
+
+  it('returns null when there is no series, no precipitation variable, or no value', () => {
+    expect(rainOutlook(null)).toBeNull();
+    expect(
+      rainOutlook({
+        model: 'test',
+        times: [],
+        variables: {},
+        attribution: { source: 'open-meteo', text: 'x', license: 'y' },
+      }),
+    ).toBeNull();
+    expect(rainOutlook(series([null, null]))).toBeNull();
+  });
+});
+
+describe('riverLine', () => {
+  const OK: Parameters<typeof riverLine>[2] = [
+    { network: 'ina', state: 'ok' },
+    { network: 'glofas', state: 'ok' },
+  ];
+  const gauge = (over: Record<string, unknown> = {}) =>
+    ({
+      gauge: {
+        network: 'ina',
+        stationId: '9',
+        name: 'Puerto Iguazú',
+        river: 'PARANAMED',
+        lat: -25.58,
+        lon: -54.57,
+        distanceKm: 8,
+      },
+      observedAt: '2026-11-30T03:00:00.000Z',
+      ageMin: 10,
+      levelM: 24.2,
+      dischargeCms: null,
+      changeM24h: 0.9,
+      changeM: 0.9,
+      changeOverMin: 1440,
+      thresholds: { alertM: 25, evacuationM: 28, lowWaterM: 9.4 },
+      status: 'normal',
+      provisional: false,
+      qc: [],
+      attribution: { source: 'ina', text: 'x', license: 'y' },
+      ...over,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any;
+
+  const model = (over: Record<string, unknown> = {}) =>
+    ({
+      model: 'GloFAS',
+      cell: { lat: -25.52, lon: -54.57, distanceKm: 2 },
+      times: ['2026-11-29', '2026-11-30', '2026-12-01', '2026-12-09'],
+      unit: 'm3/s',
+      discharge: [2.1, 1.7, 1.8, 9.9],
+      attribution: { source: 'open-meteo', text: 'x', license: 'y' },
+      ...over,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any;
+
+  it('states the level, that it is measured, the threshold verdict, the trend and the age', () => {
+    const line = riverLine(gauge(), null, OK);
+    expect(line).toContain('Puerto Iguazú (8 km away): 24.2 m measured');
+    expect(line).toContain('status normal against the thresholds the source publishes');
+    expect(line).toContain('Up 0.9 m in 24 h.');
+    // Several of these gauges are read by hand once a day; a level with no age
+    // attached reads as "now".
+    expect(line).toContain('Read 10 min ago.');
+  });
+
+  it('refuses to judge a level when the source publishes no threshold', () => {
+    const line = riverLine(gauge({ status: undefined, thresholds: undefined }), null, OK);
+    expect(line).toContain('publishes no threshold to judge it against');
+    expect(line).not.toContain('normal');
+  });
+
+  it('never reports a failed lookup as an absence — this is the Dallas case', () => {
+    // Measured: a USGS request aborted on timeout, consulted said `failed`, and
+    // the summary still read "No measured gauge for this point."
+    const consulted: Parameters<typeof riverLine>[2] = [
+      { network: 'usgs', state: 'failed', reason: 'This operation was aborted' },
+      { network: 'glofas', state: 'ok' },
+    ];
+    const line = riverLine(null, model(), consulted);
+    expect(line).toContain('NOT an all-clear');
+    expect(line).toContain('USGS could not be reached');
+    expect(line).toContain('may exist that is not shown here');
+  });
+
+  it('carries the not-an-all-clear warning even when a gauge was found elsewhere', () => {
+    const line = riverLine(gauge(), model(), [
+      { network: 'ina', state: 'ok' },
+      { network: 'usgs', state: 'failed', reason: 'boom' },
+      { network: 'glofas', state: 'ok' },
+    ]);
+    expect(line).toContain('Puerto Iguazú');
+    expect(line).toContain('NOT an all-clear');
+  });
+
+  it('names which network had nothing, instead of a bare "no gauge"', () => {
+    const line = riverLine(null, model(), [
+      { network: 'ina', state: 'none', reason: 'nothing in range' },
+      { network: 'glofas', state: 'ok' },
+    ]);
+    expect(line).toContain('INA had none in range');
+    expect(line).not.toContain('NOT an all-clear');
+  });
+
+  it("reports today's modelled value with its date, not the last forecast day", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-30T18:00:00Z'));
+    try {
+      const line = riverLine(null, model(), OK);
+      // 1.7 is 11-30; 9.9 is the 12-09 forecast that the old code reported.
+      expect(line).toContain('about 1.7 m3/s on 2026-11-30');
+      expect(line).not.toContain('9.9');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to the most recent past day, named, when today is missing', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-05T06:00:00Z'));
+    try {
+      const line = riverLine(null, model(), OK);
+      // 12-01 is the newest entry that is not in the future on 12-05.
+      expect(line).toContain('about 1.8 m3/s on 2026-12-01');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says so when there is neither a gauge nor a model', () => {
+    expect(riverLine(null, null, OK)).toBe(
+      'No measured gauge for this point. No modelled discharge either.',
+    );
   });
 });

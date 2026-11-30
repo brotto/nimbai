@@ -1,0 +1,70 @@
+{
+  "requestHeader": {
+    "request": "datos",
+    "timeStart": "2026-11-27",
+    "timeEnd": "2026-11-30",
+    "siteCode": "9",
+    "varId": "2",
+    "format": "json"
+  },
+  "responseHeader": {
+    "timeEnd": "20261130T000000",
+    "timeStart": "20261127T000000",
+    "sitecode": 9,
+    "queryUrl": "request=datos&timeStart=2026-11-27&timeEnd=2026-11-30&siteCode=9&varId=2&format=json",
+    "seriesId": "9\n",
+    "seriesid": 9,
+    "sitemetadata": {
+      "redId": 10,
+      "red_name": "escalas Prefectura Nacional",
+      "estacion_abrev": null,
+      "siteCode": 9,
+      "geom": {
+        "coordinates": [-54.5666666666667, -25.5833333333333],
+        "type": "Point"
+      }
+    },
+    "seriesmetadata": {
+      "var_abrev": "altura",
+      "procId": 1,
+      "varId": 2,
+      "unitId": 11,
+      "unit_abrev": "m",
+      "proc_abrev": "medicion",
+      "seriesId": 9
+    },
+    "creationTime": "2026-11-30T20:06:27-03:00",
+    "request": "datos",
+    "responseTimestamp": "2026-11-30T20:06:27"
+  },
+  "data": [
+    {
+      "obs_id": 29902207809,
+      "timestart": "2026-11-27T00:00:00",
+      "timeend": "2026-11-27T00:00:00",
+      "valor": 24.1,
+      "timeupdate": "2026-11-27T11:36:41.422573"
+    },
+    {
+      "obs_id": 29912591872,
+      "timestart": "2026-11-28T00:00:00",
+      "timeend": "2026-11-28T00:00:00",
+      "valor": 24.4,
+      "timeupdate": "2026-11-28T12:00:19.823795"
+    },
+    {
+      "obs_id": 29934290632,
+      "timestart": "2026-11-29T00:00:00",
+      "timeend": "2026-11-29T00:00:00",
+      "valor": 23.3,
+      "timeupdate": "2026-11-30T13:39:49.287393"
+    },
+    {
+      "obs_id": 29934290633,
+      "timestart": "2026-11-30T00:00:00",
+      "timeend": "2026-11-30T00:00:00",
+      "valor": 24.2,
+      "timeupdate": "2026-11-30T13:39:49.287393"
+    }
+  ]
+}

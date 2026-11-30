@@ -38,6 +38,21 @@ interface MetarRecord {
   rawOb?: string;
 }
 
+/** One thing that looks wrong about this report. */
+export interface QcFlag {
+  /** Stable machine id, e.g. 'dewpoint-above-temperature'. */
+  code: string;
+  /** The field it concerns, when it concerns one. */
+  field?: string;
+  /** Plain-language explanation a model can quote. */
+  note: string;
+  /**
+   * 'suspect' = the value is implausible and must not be quoted as fact.
+   * 'caution' = the value is usable but the reader must be told something.
+   */
+  level: 'suspect' | 'caution';
+}
+
 export interface ObservedConditions {
   /** Where the instrument is, not where the user asked. */
   station: { id: string; name?: string; lat: number; lon: number; elevationM?: number };
@@ -61,6 +76,10 @@ export interface ObservedConditions {
   /** The untouched METAR, so a reader can check every derived value. */
   raw: string;
   attribution: Attribution;
+  /** Empty when nothing looks wrong. Never undefined. */
+  qc: QcFlag[];
+  /** True when at least one flag is level 'suspect'. */
+  suspect: boolean;
 }
 
 function num(value: unknown): number | null {
@@ -88,6 +107,209 @@ export function relativeHumidity(
 }
 
 const KT_TO_KMH = 1.852;
+
+// ---------------------------------------------------------------------------
+// Quality control
+//
+// Every limit below is a plausibility bound, not a forecast of what weather
+// "should" be. A bound that fires on real severe weather is worse than no bound
+// at all, because it teaches a reader to ignore the flag; so each one sits
+// outside the recorded world extreme, and where no record could be cited the
+// bound is loose on purpose and says so.
+// ---------------------------------------------------------------------------
+
+/**
+ * How far a dew point may exceed the temperature before it is a fault. METARs
+ * report whole degrees, each rounded independently, so a physically saturated
+ * air mass (dew point equal to temperature) can read up to 1 °C apart; 1.5 °C
+ * allows that plus half a degree of sensor lag. A 2 °C or larger excess cannot
+ * come from rounding, and 3 °C certainly cannot.
+ */
+const DEW_POINT_TOLERANCE_C = 1.5;
+
+/**
+ * Plausible air-temperature range. The recorded extremes are -89.2 °C (Vostok,
+ * Antarctica, 1983) and 56.7 °C (Death Valley, 1913, disputed; 54.4 °C is the
+ * modern verified figure). The bounds sit about 6 °C below and 3 °C above
+ * those records: loose on purpose, so only an instrument fault or a sentinel
+ * such as -99 or 999 fires, never a real cold snap or heat wave. Also used for
+ * the dew point, which is bounded above by the temperature and below by the
+ * same physical floor.
+ */
+const TEMP_MIN_C = -95;
+const TEMP_MAX_C = 60;
+
+/**
+ * Plausible sea-level (altimeter) pressure. The recorded extremes are about
+ * 870 hPa (Typhoon Tip, 1979) and 1084.8 hPa (Agata, Siberia, 1968). The bounds
+ * leave a margin of about 20 hPa below and 15 hPa above, so a deep tropical
+ * cyclone or a Siberian high passes. Loose on purpose.
+ */
+const PRESSURE_MIN_HPA = 850;
+const PRESSURE_MAX_HPA = 1100;
+
+/**
+ * Strongest surface wind. The highest gust ever measured at the surface is
+ * 408 km/h (Barrow Island, Australia, during Cyclone Olivia, 1996); sustained
+ * winds are lower. 450 km/h is used for both speed and gust, with margin, so
+ * only a sensor or unit fault fires. A 150 km/h hurricane gust is nowhere near.
+ */
+const WIND_MAX_KMH = 450;
+
+/**
+ * Age at which a report starts to need a warning. METARs are issued at least
+ * hourly (half-hourly at many aerodromes), so 90 minutes is "one report
+ * missed". Unchanged from the sentence that already existed in coverage.
+ */
+const STALE_CAUTION_MIN = 90;
+
+/**
+ * Age at which a report is no longer a current observation at all: 6 hours is
+ * six consecutive hourly reports missing, which means the station is down, not
+ * late, and the airmass has had time to change entirely (a convective day goes
+ * from clear to storm in less). Chosen as a judgement call, not a standard.
+ */
+const STALE_SUSPECT_MIN = 360;
+
+/**
+ * Looks for values that are physically impossible or implausible. Pure: the
+ * same input gives the same flags. A flag never changes the value; it only
+ * tells the reader not to quote it (suspect) or to qualify it (caution).
+ */
+export function qcFlags(o: Omit<ObservedConditions, 'qc' | 'suspect'>): QcFlag[] {
+  const flags: QcFlag[] = [];
+  const t = o.temperatureC;
+  const td = o.dewPointC;
+  // Inputs to relative humidity that this report has already shown to be wrong.
+  let humidityInputBad = false;
+
+  if (t !== null && (t < TEMP_MIN_C || t > TEMP_MAX_C)) {
+    flags.push({
+      code: 'temperature-out-of-range',
+      field: 'temperatureC',
+      level: 'suspect',
+      note: `Temperature ${t} °C is outside what has ever been recorded on Earth (about -89 to 57 °C); this is almost certainly a sensor fault or a missing-value code.`,
+    });
+    humidityInputBad = true;
+  }
+  if (td !== null && (td < TEMP_MIN_C || td > TEMP_MAX_C)) {
+    flags.push({
+      code: 'dewpoint-out-of-range',
+      field: 'dewPointC',
+      level: 'suspect',
+      note: `Dew point ${td} °C is outside what has ever been recorded on Earth; this is almost certainly a sensor fault or a missing-value code.`,
+    });
+    humidityInputBad = true;
+  }
+  if (t !== null && td !== null && td - t > DEW_POINT_TOLERANCE_C) {
+    flags.push({
+      code: 'dewpoint-above-temperature',
+      field: 'dewPointC',
+      level: 'suspect',
+      note: `Dew point ${td} °C is above the air temperature ${t} °C, which is physically impossible beyond rounding; the dew point is unreliable.`,
+    });
+    humidityInputBad = true;
+  }
+  // Relative humidity is computed here, not reported, so it inherits every
+  // fault of its inputs. Without this flag a bad dew point would still yield a
+  // confident-looking percentage (the formula clamps it to 100).
+  if (humidityInputBad && o.humidityPct !== null) {
+    flags.push({
+      code: 'humidity-from-suspect-input',
+      field: 'humidityPct',
+      level: 'suspect',
+      note: `Relative humidity (${o.humidityPct}%) is derived from a temperature or dew point flagged as suspect, so it is unreliable too.`,
+    });
+  }
+
+  const p = o.pressureHpa;
+  if (p === 0) {
+    // Exactly zero is the classic missing value written as a number.
+    flags.push({
+      code: 'pressure-zero',
+      field: 'pressureHpa',
+      level: 'suspect',
+      note: 'Pressure is exactly 0 hPa, which is a missing value stored as zero, not a measurement.',
+    });
+  } else if (p !== null && (p < PRESSURE_MIN_HPA || p > PRESSURE_MAX_HPA)) {
+    flags.push({
+      code: 'pressure-out-of-range',
+      field: 'pressureHpa',
+      level: 'suspect',
+      note: `Sea-level pressure ${p} hPa is outside what has ever been recorded (about 870 to 1085 hPa); it is a sensor fault or a unit error.`,
+    });
+  }
+
+  const w = o.windSpeedKmh;
+  const g = o.windGustKmh;
+  if (w !== null && w < 0) {
+    flags.push({
+      code: 'wind-speed-negative',
+      field: 'windSpeedKmh',
+      level: 'suspect',
+      note: `Wind speed ${w} km/h is negative, which is impossible.`,
+    });
+  } else if (w !== null && w > WIND_MAX_KMH) {
+    flags.push({
+      code: 'wind-speed-out-of-range',
+      field: 'windSpeedKmh',
+      level: 'suspect',
+      note: `Wind speed ${w} km/h exceeds the strongest surface wind ever measured (about 408 km/h); it is a sensor fault or a unit error.`,
+    });
+  }
+  if (g !== null && g < 0) {
+    flags.push({
+      code: 'wind-gust-negative',
+      field: 'windGustKmh',
+      level: 'suspect',
+      note: `Wind gust ${g} km/h is negative, which is impossible.`,
+    });
+  } else if (g !== null && g > WIND_MAX_KMH) {
+    flags.push({
+      code: 'wind-gust-out-of-range',
+      field: 'windGustKmh',
+      level: 'suspect',
+      note: `Wind gust ${g} km/h exceeds the strongest surface gust ever measured (about 408 km/h); it is a sensor fault or a unit error.`,
+    });
+  }
+  // Both values come from whole knots converted the same way, so rounding
+  // cannot put a real gust below the sustained wind: strict comparison.
+  if (w !== null && g !== null && g < w) {
+    flags.push({
+      code: 'gust-below-sustained',
+      field: 'windGustKmh',
+      level: 'suspect',
+      note: `Wind gust ${g} km/h is below the sustained wind ${w} km/h, which is impossible by definition.`,
+    });
+  }
+  const dir = o.windDirectionDeg;
+  if (dir !== null && (dir < 0 || dir > 360)) {
+    flags.push({
+      code: 'wind-direction-out-of-range',
+      field: 'windDirectionDeg',
+      level: 'suspect',
+      note: `Wind direction ${dir}° is outside 0 to 360.`,
+    });
+  }
+
+  if (o.ageMin > STALE_SUSPECT_MIN) {
+    flags.push({
+      code: 'stale-report',
+      field: 'ageMin',
+      level: 'suspect',
+      note: `This report is ${o.ageMin} min old (over ${STALE_SUSPECT_MIN / 60} hours); the station has probably stopped reporting and this does not describe current conditions.`,
+    });
+  } else if (o.ageMin > STALE_CAUTION_MIN) {
+    flags.push({
+      code: 'stale-report',
+      field: 'ageMin',
+      level: 'caution',
+      note: `This report is ${o.ageMin} min old, so it may no longer describe current conditions; say its age when you quote it.`,
+    });
+  }
+
+  return flags;
+}
 
 export function toObserved(
   record: MetarRecord,
@@ -119,7 +341,7 @@ export function toObserved(
   const elev = num(record.elev);
   if (elev !== null) station.elevationM = elev;
 
-  return {
+  const reading: Omit<ObservedConditions, 'qc' | 'suspect'> = {
     station,
     distanceKm: Math.round(distanceKm(lat, lon, sLat, sLon) * 10) / 10,
     observedAt,
@@ -137,6 +359,8 @@ export function toObserved(
     raw,
     attribution: attributionOf('aviationweather'),
   };
+  const qc = qcFlags(reading);
+  return { ...reading, qc, suspect: qc.some((f) => f.level === 'suspect') };
 }
 
 /**
@@ -214,8 +438,26 @@ export async function getObservedConditions(
     nearest.ageMin > 90
       ? ` This report is ${nearest.ageMin} min old, so it may no longer describe current conditions — say the age when you quote it.`
       : '';
+  // The structured flags are not enough: a reader that only sees this sentence
+  // must still be told, in capitals, that something should not be quoted. The
+  // two cases are kept apart because they mean different things — a wrong value
+  // must not be quoted at all, while a merely old report has correct values
+  // that no longer describe now.
+  const badValueNotes = nearest.qc
+    .filter((f) => f.level === 'suspect' && f.code !== 'stale-report')
+    .map((f) => f.note);
+  const staleNotes = nearest.qc
+    .filter((f) => f.level === 'suspect' && f.code === 'stale-report')
+    .map((f) => f.note);
+  const warning =
+    (badValueNotes.length > 0
+      ? ` WARNING: this report contains values that look wrong and must not be quoted as fact. ${badValueNotes.join(' ')}`
+      : '') +
+    (staleNotes.length > 0
+      ? ` WARNING: this report is too old to describe current conditions. ${staleNotes.join(' ')}`
+      : '');
   return {
     observed: nearest,
-    coverage: `Observed at ${nearest.station.id}${nearest.station.name === undefined ? '' : ` (${nearest.station.name})`}, ${nearest.distanceKm} km from the point, ${nearest.ageMin} min ago. This is a measurement at the station, not at the exact location asked about, and the two can differ in altitude.${stale}`,
+    coverage: `Observed at ${nearest.station.id}${nearest.station.name === undefined ? '' : ` (${nearest.station.name})`}, ${nearest.distanceKm} km from the point, ${nearest.ageMin} min ago. This is a measurement at the station, not at the exact location asked about, and the two can differ in altitude.${stale}${warning}`,
   };
 }

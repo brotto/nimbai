@@ -65,7 +65,11 @@ export const SOURCES = {
   'open-meteo': {
     id: 'open-meteo',
     name: 'Open-Meteo',
-    origins: ['https://api.open-meteo.com', 'https://geocoding-api.open-meteo.com'],
+    origins: [
+      'https://api.open-meteo.com',
+      'https://geocoding-api.open-meteo.com',
+      'https://flood-api.open-meteo.com',
+    ],
     // Data is CC BY 4.0, but the free API endpoint is for non-commercial use:
     // commercial operation needs their paid plan or a self-hosted instance
     // (see wiki/specs/fontes-de-dados.md). Fine for the MIT community server,
@@ -90,6 +94,28 @@ export const SOURCES = {
     license: 'CC BY 4.0',
     attribution: '© MeteoAlarm. Data provided by EUMETNET members',
     url: 'https://meteoalarm.org',
+  },
+  usgs: {
+    id: 'usgs',
+    name: 'USGS Water Services (National Water Information System)',
+    origins: ['https://waterservices.usgs.gov'],
+    license: 'public domain (US Government)',
+    attribution: 'Source: U.S. Geological Survey, National Water Information System',
+    url: 'https://waterservices.usgs.gov',
+  },
+  ina: {
+    id: 'ina',
+    name: 'INA Sistema de Alerta Hidrologico (Argentina)',
+    origins: ['https://alerta.ina.gob.ar'],
+    // Argentine national public body publishing under a /pub/ path, but no
+    // terms-of-use document is served with the API and none was found on the
+    // host. Treated as pending written confirmation, so it stays out of any
+    // paid surface. See wiki/specs/riscos-legais.md.
+    license: 'Argentine public data; written confirmation of commercial terms outstanding',
+    attribution:
+      'Fuente: Instituto Nacional del Agua (INA), Argentina - Sistema de Alerta Hidrologico',
+    url: 'https://alerta.ina.gob.ar',
+    termsPending: true,
   },
   inmet: {
     id: 'inmet',

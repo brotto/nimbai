@@ -12,15 +12,21 @@ import {
   getImageryLoop,
   getLightning,
   getRadarLatest,
+  getRiverLevel,
   getSatelliteLatest,
   getSevereRisk,
   getSounding,
   getSourcesStatus,
+  rainBandOf,
   searchLocation,
   type Attribution,
   type Bbox,
   type ConsultedSource,
+  type ForecastSeries,
+  type GaugeReading,
+  type HydroConsulted,
   type Location,
+  type ModelledDischarge,
   type Sounding,
 } from '@nimbai/core';
 import { fail, ok, type ToolResult } from './response.js';
@@ -49,6 +55,142 @@ const PlaceSchema = z.object({
   lon: z.number().min(-180).max(180).optional().describe('Longitude in degrees'),
   bbox: BboxSchema.optional(),
 });
+
+/**
+ * Said with every precipitation band: the model's `precipitation` includes snow
+ * as water equivalent, and the bands classify rain rates, so where it is
+ * freezing the label is about liquid equivalent and not about rain.
+ */
+const SNOW_CAVEAT =
+  ', and model precipitation counts snow as its water equivalent, so where it is freezing the band describes the liquid equivalent rather than rain';
+
+/**
+ * Peak hourly PRECIPITATION rate in a forecast series, named on both published
+ * scales. The series is hourly and `precipitation` is millimetres in the hour,
+ * so the value IS a mm/h rate. Null when the series has no precipitation
+ * variable or no finite value in it.
+ *
+ * Open-Meteo's `precipitation` is TOTAL precipitation: it includes snow as
+ * water equivalent, while the bands are rain-rate bands. The sentence says so
+ * rather than calling snow rain.
+ */
+export function rainOutlook(forecast: ForecastSeries | null): {
+  peakMmH: number;
+  peakAt: string | undefined;
+  wmo: string;
+  cemadenRj: string;
+  text: string;
+} | null {
+  const series = forecast?.variables['precipitation'];
+  if (forecast === undefined || forecast === null || series === undefined) return null;
+  let peak = -1;
+  let at: string | undefined;
+  series.values.forEach((v, i) => {
+    if (v !== null && Number.isFinite(v) && v > peak) {
+      peak = v;
+      at = forecast.times[i];
+    }
+  });
+  if (peak < 0) return null;
+  const wmo = rainBandOf(peak, 'wmo');
+  const cemaden = rainBandOf(peak, 'cemaden-rj');
+  if (wmo === null || cemaden === null) return null;
+  // Both scales are named because they disagree by a factor of two in the
+  // middle: 20 mm/h is `heavy` on the conventional scale and still `chuva
+  // moderada` to CEMADEN-RJ. Neither name is an international standard - see
+  // RAIN_SCALES, where each band says whether its edge is published.
+  const text =
+    peak === 0
+      ? 'The model has no precipitation in this window.'
+      : `Peak modelled precipitation rate in this window is ${peak} mm/h${at === undefined ? '' : ` at ${at}`}: ${wmo.label} on the conventional five-band scale (\`wmo\`${wmo.published ? '' : ', a band whose edges are conventional rather than published'}), ${cemaden.label} on the CEMADEN-RJ scale (\`cemaden-rj\`${cemaden.published ? '' : ', a band NimbAI added'}). A modelled rate, not a measurement${SNOW_CAVEAT}.`;
+  return { peakMmH: peak, peakAt: at, wmo: wmo.intensity, cemadenRj: cemaden.intensity, text };
+}
+
+/**
+ * The GloFAS series spans past days AND forecast days, so the LAST element is a
+ * forecast about a week out, not "now". This returns the entry for today's UTC
+ * date with that date attached, because an unlabelled number taken from the end
+ * of the array was being presented as the current discharge.
+ */
+function todaysDischarge(modelled: ModelledDischarge): { value: number; date: string } | undefined {
+  const today = new Date().toISOString().slice(0, 10);
+  const i = modelled.times.indexOf(today);
+  if (i >= 0) {
+    const v = modelled.discharge[i];
+    if (v !== null && v !== undefined) return { value: v, date: today };
+  }
+  // No usable entry for today: fall back to the most recent entry that is not
+  // in the future, and name its date so it cannot read as "now".
+  for (let k = modelled.times.length - 1; k >= 0; k--) {
+    const t = modelled.times[k];
+    const v = modelled.discharge[k];
+    if (t !== undefined && t <= today && v !== null && v !== undefined) {
+      return { value: v, date: t };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * One sentence for a river reading: the level, and what the source says it
+ * means. `consulted` is required rather than optional: without it the sentence
+ * cannot tell "no gauge here" from "the gauge lookup broke", and reporting the
+ * second as the first is a false all-clear. Measured case that forced this: a
+ * USGS request for Dallas aborted on timeout, `consulted` said `failed`, and
+ * this line still read "No measured gauge for this point."
+ */
+export function riverLine(
+  gauge: GaugeReading | null,
+  modelled: ModelledDischarge | null,
+  consulted: HydroConsulted[],
+): string {
+  const failed = consulted.filter((c) => c.state === 'failed');
+  const unknown =
+    failed.length === 0
+      ? ''
+      : ` NOT an all-clear: ${failed.map((c) => c.network.toUpperCase()).join(' and ')} could not be reached, so a gauge or series may exist that is not shown here.`;
+
+  if (gauge !== null) {
+    const level = gauge.levelM === null ? 'no level reported' : `${gauge.levelM} m measured`;
+    const status =
+      gauge.status !== undefined
+        ? `status ${gauge.status.replace('_', ' ')} against the thresholds the source publishes`
+        : gauge.thresholds === undefined
+          ? 'the source publishes no threshold to judge it against'
+          : // Thresholds exist and a status was still withheld: the level is
+            // implausible, or the published levels contradict each other. Saying
+            // "publishes no threshold" here was simply false.
+            'no status given although the source does publish thresholds — see the quality notes';
+    const trend =
+      gauge.changeM24h === null
+        ? ''
+        : ` ${gauge.changeM24h >= 0 ? 'Up' : 'Down'} ${Math.abs(gauge.changeM24h)} m in 24 h.`;
+    // The age belongs in this sentence: several of these gauges are read by
+    // hand once a day, so a level with no age attached reads as "now".
+    const age = ` Read ${gauge.ageMin} min ago.`;
+    const notes = gauge.qc.length > 0 ? ` ${gauge.qc.length} quality note(s) on this reading.` : '';
+    return `${gauge.gauge.name} (${gauge.gauge.distanceKm} km away): ${level}, ${status}.${trend}${age}${notes}${unknown}`;
+  }
+
+  const none = consulted.filter((c) => c.state === 'none');
+  // A `none` whose reason mentions an error is a MIXED outcome: some candidate
+  // stations errored and the rest were empty. "Had none in range" alone would
+  // hide that, so the caveat travels with it into the summary.
+  const mixed = none.some((c) => /fail|error|abort|unexpected|cannot read/i.test(c.reason ?? ''));
+  const noGauge =
+    none.length > 0
+      ? `No gauge reading: ${none.map((c) => c.network.toUpperCase()).join(' and ')} had none in range.${mixed ? ' Some stations there errored rather than being empty, so a reading may exist that was not seen — read `coverage`.' : ''}`
+      : 'No measured gauge for this point.';
+
+  if (modelled !== null) {
+    const today = todaysDischarge(modelled);
+    const value =
+      today === undefined ? '' : `, about ${today.value} ${modelled.unit} on ${today.date}`;
+    return `${noGauge} Modelled discharge only${value} — a model value for a river cell ${modelled.cell.distanceKm} km away, not a measurement here.${unknown}`;
+  }
+  const floodFailed = failed.some((c) => c.network === 'glofas');
+  return `${noGauge} ${floodFailed ? 'The modelled series could not be fetched either, so modelled discharge is unknown rather than absent.' : 'No modelled discharge either.'}${unknown}`;
+}
 
 /** Every tool is a read of public data: nothing it does changes the world. */
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: true } as const;
@@ -210,7 +352,7 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
       instructions:
         'NimbAI serves weather intelligence from official public sources: forecasts, official ' +
         'alerts (verbatim), satellite and radar imagery, satellite lightning density, vertical ' +
-        'soundings and severe-weather risk. Start with nimbai_search_location to resolve a place name, then ' +
+        'soundings, river level and severe-weather risk. Start with nimbai_search_location to resolve a place name, then ' +
         'nimbai_get_summary. Always show the attribution returned with every result, state the ' +
         'image time, and never present a favourable environment as an official warning.',
     },
@@ -311,9 +453,26 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
         if (forecast === null) unavailable.push('forecast');
         if (alerts === null) unavailable.push('official alerts');
 
+        // Two warnings, not one, because they mean different things: a value
+        // that is wrong must not be quoted at all, while a report that is only
+        // old has correct values that no longer describe now. Calling staleness
+        // "values that look wrong" misdescribed both.
+        const badValues =
+          obs === null
+            ? []
+            : obs.qc.filter((f) => f.level === 'suspect' && f.code !== 'stale-report');
+        const staleSuspect =
+          obs !== null && obs.qc.some((f) => f.level === 'suspect' && f.code === 'stale-report');
+        const suspectWarning =
+          (badValues.length > 0
+            ? ` WARNING: this report has values that look wrong (${badValues.map((f) => f.code).join(', ')}); do not quote them as fact.`
+            : '') +
+          (staleSuspect
+            ? ` WARNING: this report is ${obs.ageMin} min old — the station has probably stopped reporting, so do not present it as current conditions.`
+            : '');
         const conditionLine =
           obs !== null
-            ? `Observed ${obs.temperatureC ?? '?'}°C at ${obs.station.id}, ${obs.distanceKm} km away, ${obs.ageMin} min ago.`
+            ? `Observed ${obs.temperatureC ?? '?'}°C at ${obs.station.id}, ${obs.distanceKm} km away, ${obs.ageMin} min ago.${suspectWarning}`
             : current === null
               ? 'Current conditions unavailable.'
               : `${current.weatherText}, ${current.temperatureC ?? '?'}°C (model analysis, not a measurement).`;
@@ -338,8 +497,9 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
                   alerts.upcoming.some((a) => a.areaMatch !== undefined),
                 );
 
+        const rain = rainOutlook(forecast);
         return ok({
-          summary: `${conditionLine} ${alertLine}`,
+          summary: `${conditionLine} ${alertLine}${rain === null ? '' : ` ${rain.text}`}`,
           data: {
             // Kept apart on purpose: `observed` is what an instrument
             // measured at a station some distance away; `modelled` is what a
@@ -359,6 +519,9 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
             alerts_upcoming: alerts?.upcoming ?? null,
             alerts_coverage: alerts?.coverage ?? null,
             alerts_consulted: alerts?.consulted ?? null,
+            // The peak rate named on both published scales, because they
+            // disagree; see rainOutlook.
+            rain_outlook: rain,
             unavailable,
             ...(input.bbox !== undefined && input.lat === undefined
               ? { note: 'A bbox was given; its centre was used as the point for this summary.' }
@@ -656,6 +819,68 @@ export function createServer(options: CreateServerOptions = {}): McpServer {
               : {}),
           },
           attributions: [...result.items, ...result.upcoming].map((i) => i.attribution),
+          safetyNotice: true,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'nimbai_get_river_level',
+    {
+      title: 'River level',
+      description:
+        'River state for one point, in two separate layers. `gauge` is a MEASURED level from a ' +
+        'real river gauge, with its distance, its age and — only where the operator publishes ' +
+        'them — the official alert, evacuation and low-water thresholds. `modelled` is GloFAS ' +
+        'discharge from a model, for the model river cell and not for your point. Gauge networks ' +
+        'in the catalogue: INA (Argentina) and USGS (United States). Brazil has none ' +
+        'yet, so in Brazil only the modelled layer answers — say so rather than reading it as a ' +
+        'measurement. Never call a river high without a threshold from the source.',
+      inputSchema: PlaceSchema.extend({
+        maxDistanceKm: z
+          .number()
+          .min(1)
+          .max(500)
+          .optional()
+          .describe('How far a gauge may be and still count as local. Default 150.'),
+        days: z
+          .number()
+          .int()
+          .min(1)
+          .max(30)
+          .optional()
+          .describe(
+            'Days of past record to read. Sets the gauge history used for the trend (INA only; ' +
+              'USGS serves only its latest value) and the past days of the modelled series. Default 7.',
+          ),
+      }),
+      annotations: READ_ONLY,
+    },
+    async (input) =>
+      guard(async () => {
+        const point = requirePoint(input);
+        if (point === null) return fail('A point is required.', NEEDS_POINT);
+        const result = await getRiverLevel(http, {
+          ...point,
+          ...numeric(input, ['maxDistanceKm', 'days']),
+        });
+        const attributions: Attribution[] = [];
+        if (result.gauge !== null) attributions.push(result.gauge.attribution);
+        if (result.modelled !== null) attributions.push(result.modelled.attribution);
+        return ok({
+          summary: riverLine(result.gauge, result.modelled, result.consulted),
+          data: {
+            // Kept apart for the same reason as observed/modelled in the
+            // summary: one is an instrument, the other is a model.
+            gauge: result.gauge,
+            modelled: result.modelled,
+            coverage: result.coverage,
+            consulted: result.consulted,
+            ...(input.bbox !== undefined && input.lat === undefined
+              ? { note: 'A bbox was given; its centre was used as the point.' }
+              : {}),
+          },
+          attributions,
           safetyNotice: true,
         });
       }),

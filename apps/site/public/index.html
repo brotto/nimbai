@@ -352,7 +352,7 @@
 
       <main>
         <section id="tools">
-          <h2>As 11 ferramentas</h2>
+          <h2>As 12 ferramentas</h2>
           <ul class="tools">
             <li>
               <b>nimbai_search_location</b>
@@ -416,7 +416,42 @@
                 imagem parecer velha ou uma ferramenta falhar.</span
               >
             </li>
+            <li>
+              <b>nimbai_get_river_level</b>
+              <span
+                >Nível de rio em duas camadas separadas: <code>gauge</code>, medição de régua real
+                com distância, idade e, só onde o operador publica, as cotas oficiais de alerta,
+                evacuação e águas baixas; e <code>modelled</code>, vazão do modelo GloFAS para a
+                célula do modelo, não para o ponto pedido. Nunca classifica um rio como alto sem uma
+                cota publicada pela fonte.</span
+              >
+            </li>
           </ul>
+          <h3>Rio: duas camadas que não se misturam</h3>
+          <p class="note">
+            Há medição na Argentina (INA) e nos Estados Unidos (USGS); a INA lista algumas estações
+            uruguaias, mas não publica série de nível para elas. O Brasil não tem rede de medição no
+            catálogo: lá só a camada de modelo responde. Exemplo real, medido em 30/nov/2026 e não
+            atualizado nesta página: para Foz do Iguaçu, a estação mais próxima é Puerto Iguazú
+            (INA), a 7,7 km, no Rio Paraná — 24,2 m naquele dia, com cota de alerta de 25 m e de
+            evacuação de 28 m. No mesmo ponto o GloFAS responde cerca de 1,7 m³/s, porque a célula
+            do modelo pegou um córrego local e não o Paraná. É por isso que as duas camadas não se
+            misturam.
+          </p>
+          <h3>Controle de qualidade e intensidade de chuva</h3>
+          <p class="note">
+            O <code>nimbai_get_summary</code> marca com <code>qc</code> e
+            <code>suspect</code> leituras problemáticas de METAR: valor errado (ponto de orvalho
+            acima da temperatura, pressão zero, rajada abaixo do vento sustentado) ou relatório
+            velho demais, cujos valores estão certos mas já não descrevem o agora. Os dois casos têm
+            avisos diferentes. Os limites são frouxos de propósito, para não marcar tempo severo
+            real como defeito de sensor. O pico de chuva modelada é nomeado em duas escalas, porque
+            elas discordam: 20 mm/h é &ldquo;heavy&rdquo; na <code>wmo</code> e ainda &ldquo;chuva
+            moderada&rdquo; na do CEMADEN-RJ. A do CEMADEN-RJ tem quatro faixas publicadas (limites
+            de 5, 25 e 50 mm/h). A <code>wmo</code> é uma escala convencional, não uma tabela
+            publicada da OMM nem da AMS: só o limite de 2,5 mm/h é atribuído ao Glossário da AMS, e
+            o de 25 mm/h é escolha do NimbAI. A resposta diz qual escala usou.
+          </p>
           <h3>Atribuição em toda resposta</h3>
           <p class="note">
             Toda resposta de dados bem-sucedida traz <code>attribution</code>: os créditos das
@@ -480,6 +515,15 @@
                     ser casado com um aviso europeu. A resposta declara esse motivo.
                   </td>
                 </tr>
+                <tr>
+                  <th scope="row">Nível de rio</th>
+                  <td><span class="scope">Parcial</span></td>
+                  <td>
+                    Medição na Argentina (INA) e nos EUA (USGS). Brasil e resto do mundo têm só
+                    vazão de modelo (GloFAS), que
+                    <strong>não é a medição do ponto</strong>.
+                  </td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -531,12 +575,25 @@ args = ["/caminho/para/nimbai/packages/mcp/dist/bin/stdio.js"]</code></pre>
           <ul class="plain">
             <li>
               <strong>Em uso hoje:</strong> NOAA/NWS, SPC, NOAA STAR, NASA GIBS, NOAA Aviation
-              Weather (METAR), INMET e Open-Meteo.
+              Weather (METAR), INMET, Open-Meteo, USGS Water Services (NWIS) e INA (nível de rio na
+              Argentina).
             </li>
             <li>
               <strong>Open-Meteo:</strong> o dado é CC BY 4.0, mas o endpoint gratuito é de uso não
               comercial. Serve a este servidor MIT da comunidade e não está liberada para uma versão
               paga.
+            </li>
+            <li>
+              <strong>GloFAS:</strong> a vazão de modelo chega pela Open-Meteo Flood API, ou seja,
+              sob a entrada da Open-Meteo acima, já marcada <code>termsPending</code>. Não é uma
+              fonte nova liberada.
+            </li>
+            <li><strong>USGS Water Services (NWIS):</strong> domínio público (governo dos EUA).</li>
+            <li>
+              <strong>INA — Sistema de Alerta Hidrológico (Argentina):</strong> dado público
+              argentino, mas os termos de uso comercial aguardam confirmação por escrito, porque a
+              API não serve documento de termos. Marcada <code>termsPending</code> e não liberada
+              para produto pago, como a Open-Meteo.
             </li>
             <li>
               <strong>Em aberto:</strong> o Himawari chega pelas camadas da NASA GIBS, e não foi
@@ -558,7 +615,9 @@ args = ["/caminho/para/nimbai/packages/mcp/dist/bin/stdio.js"]</code></pre>
           <p class="note">
             We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse
             Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS).
-            Source: NOAA/NWS. Fonte: INMET. Weather data by Open-Meteo.com.
+            Source: NOAA/NWS. Fonte: INMET. Weather data by Open-Meteo.com. Source: U.S. Geological
+            Survey, National Water Information System. Fuente: Instituto Nacional del Agua (INA),
+            Argentina &mdash; Sistema de Alerta Hidrol&oacute;gico.
           </p>
         </section>
 
@@ -578,6 +637,11 @@ args = ["/caminho/para/nimbai/packages/mcp/dist/bin/stdio.js"]</code></pre>
               <strong>não são calculados</strong> hoje, de propósito: a cinemática que exigem
               depende de convenções de Hemisfério Sul que ainda aguardam revisão de um
               meteorologista, e essa lacuna é declarada no campo <code>gaps</code> da sondagem.
+            </li>
+            <li>
+              <strong>Rede de medição de rio no Brasil (ANA):</strong> quando houver credencial e
+              termos. Hoje o <code>hidrowebservice</code> da ANA exige credencial registrada e o
+              serviço legado é instável.
             </li>
             <li>
               <strong>Publicação no npm:</strong> quando o pacote estiver pronto. Até lá, a
